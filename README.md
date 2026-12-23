@@ -1,2 +1,99 @@
-# PulseBridge
-PulseBridge is a lightweight iPhone-to-Windows notification sync tool. It syncs WeChat, SMS, email, and more to your desktop via native Bluetooth with low latency. Features per-app blocking, custom icons, privacy settings, and message folding. Auto-connects, reconnects, runs in tray—no jailbreak, app, or cloud needed; all data stays local.
+<p align="center"><img src="docs/images/logo.png" width="92" alt="PulseBridge"></p>
+<h1 align="center">PulseBridge</h1>
+<p align="center"><strong>Read iPhone notifications on Windows over Bluetooth.</strong></p>
+<p align="center">
+  <a href="Cargo.toml"><img alt="Preview 0.3.9" src="https://img.shields.io/badge/preview-0.3.9-076bd9"></a>
+  <img alt="Windows 11 x64" src="https://img.shields.io/badge/Windows_11-x64-076bd9">
+  <img alt="Bluetooth Low Energy" src="https://img.shields.io/badge/Bluetooth_LE-ANCS-00836c">
+  <a href="src"><img alt="Rust" src="https://img.shields.io/badge/Rust-native-353b47"></a>
+</p>
+
+<p align="center"><strong>English</strong> · <a href="docs/README.zh-CN.md">简体中文</a> · <a href="docs/README.zh-TW.md">繁體中文</a> · <a href="docs/README.ja.md">日本語</a></p>
+
+PulseBridge brings Messages, WeChat, Mail and other iPhone alerts to the corner of your desktop. Keep the full text of a calendar reminder, show just the sender of a message, or silence a noisy app on your PC. Your iPhone settings stay as they are.
+
+It runs in the Windows tray and connects directly to your iPhone through [Apple Notification Center Service (ANCS)](https://developer.apple.com/library/archive/documentation/CoreBluetooth/Reference/AppleNotificationCenterServiceSpecification/Specification/Specification.html). No jailbreak, companion app, account or cloud relay is required.
+
+**[Get started](#get-started)** · [Per-app controls](#per-app-controls) · [Troubleshooting](#troubleshooting) · [Download source](https://github.com/ArgentNova/PulseBridge/archive/refs/heads/main.zip) · [Report an issue](https://github.com/ArgentNova/PulseBridge/issues)
+
+![PulseBridge connected to an iPhone with a sample WeChat notification](docs/images/pulsebridge.png)
+
+*Windows screenshots with simulated messages. The desktop UI is currently in Simplified Chinese. The labels below match the app.*
+
+## Get started
+
+You need **Windows 11 x64**, a Bluetooth Low Energy adapter and a nearby iPhone that supports ANCS. This preview is read-only: you can dismiss the PC popup without clearing the notification on your phone. Replies are not supported.
+
+### 1. Run PulseBridge
+
+If you have the portable package, extract `PulseBridge-Windows-x64.zip` and run `PulseBridge.exe`. The preview is unsigned. To build from this repository, install [stable Rust](https://rustup.rs/) with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. In PowerShell:
+
+```powershell
+git clone https://github.com/ArgentNova/PulseBridge.git
+cd PulseBridge
+cargo test --locked
+.\build.ps1 release
+.\dist\PulseBridge.exe
+```
+
+If you downloaded the source ZIP, open the extracted project folder and start with `cargo test --locked`. For a local UI demo without pairing, run `.\dist\PulseBridge.exe --ui-test` with the regular app closed.
+
+### 2. Pair once
+
+1. Turn on Bluetooth on both devices. Unlock your iPhone and open **Settings → Bluetooth**.
+2. Click **＋ 配对新 iPhone** (Pair new iPhone). Select your phone in Windows and confirm that the codes match. Already paired? Select the phone under **我的设备** (My devices) if prompted.
+3. On the iPhone, tap **ⓘ** beside the PC and enable **Share System Notifications** if available. Allow the notification-sharing prompt.
+4. Wait for **通知已就绪** (Notifications ready), then send a new message to the phone. **已连接** (Connected) means the Bluetooth link is up; subscription can take a little longer.
+
+Press `F1` for the [pairing guide](docs/images/pairing.png). Closing the main window leaves PulseBridge in the tray. On startup it looks for the last successfully subscribed iPhone and retries after disconnection.
+
+## Per-app controls
+
+Open **通知设置 → 应用通知 → 管理** (Notification settings → App notifications → Manage). The list starts with 15 common apps and learns new sources as notifications arrive.
+
+![The same example as a full preview, title only and app only](docs/images/privacy.png)
+
+| Setting | What appears on Windows |
+| --- | --- |
+| 完整内容 · Full | App, title and body, as shared by iOS |
+| 仅标题 · Title only | App and title; the body stays hidden |
+| 仅应用 · App only | App name with a generic alert |
+| 屏蔽 · Block | No popup; the received count still increases |
+
+- **Long messages:** click **展开** to expand and scroll. The timer pauses until you collapse the popup. With the popup focused, `Enter` or `Space` toggles expansion and `Esc` closes it. A new alert can replace the current preview.
+- **Icons:** ANCS supplies an app identifier. PulseBridge uses a local icon or initial, or you can choose a PNG/JPG (up to 8 MB, longest side 4096 px).
+- **Appearance:** choose Ocean, Jade or Violet under **外观设置**. Use `--reduce-motion` to skip animations for one session.
+
+<details>
+<summary>See app controls and all three themes</summary>
+
+![WeChat muted while other apps remain enabled](docs/images/apps.png)
+![Ocean, Jade and Violet themes](docs/images/themes.png)
+
+</details>
+
+## Privacy and limits
+
+Notifications travel over the local Bluetooth link. PulseBridge keeps no message history. It saves the last device ID, popup preference, theme, modified app rules and custom icon thumbnails in `%LOCALAPPDATA%\PulseBridge`. Rules apply across iPhones on this PC.
+
+**Before sharing your screen**, turn off **通知弹窗**. Popups can appear above other windows and request keyboard focus. Locking Windows hides the current preview. Muting popups still allows receipt and counting.
+
+iOS decides what it shares. PulseBridge requests up to 192 UTF-8 bytes for the title and 1024 for the body. Expanding cannot reveal hidden content. The time in **连接详情** measures processing after Windows receives the event, excluding iOS delivery and screen rendering.
+
+## Troubleshooting
+
+| Symptom | Try this |
+| --- | --- |
+| Connected, but never ready | Unlock the phone, check notification sharing, then reconnect from the device row. If another ANCS client is running, try closing it temporarily. |
+| Ready, but no popup | Try **通知设置 → 测试弹窗**. This tests local display only. Check the global and per-app switches, Focus, full-screen mode and iOS preview permissions, then test with a **new** notification. |
+| Phone missing after pairing again | Select it again under **我的设备**. Windows may have assigned a new device ID. |
+
+For Bluetooth diagnostics, exit PulseBridge from the tray before running `.\dist\ancs-probe.exe doctor`. See the [full Chinese guide](docs/guide.zh-CN.md) for probe commands, troubleshooting and latency measurement.
+
+## Contributing
+
+Bug reports and translations are welcome. Include Windows and iOS versions, adapter model, the last connection status and steps to reproduce. Remove device identifiers and private messages. For code changes, run `cargo fmt --check`, `cargo clippy --locked` and `cargo test --locked`. The [UI tests](tools/ui_test.py) use Python, Pillow and simulated notifications.
+
+## License
+
+The imported PulseBridge v0.3.9 source and tools retain their [MIT license](LICENSE-MIT), as declared in [Cargo.toml](Cargo.toml). The repository's original [Apache License 2.0](LICENSE) is preserved separately.

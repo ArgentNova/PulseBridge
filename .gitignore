@@ -1,0 +1,12 @@
+/target/
+/dist/
+/*.zip
+/*.csv
+/.opencode/
+/design-demos/
+__pycache__/
+*.pyc
+.env
+.env.*
+Thumbs.db
+Desktop.ini
