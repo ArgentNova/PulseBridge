@@ -2,7 +2,7 @@
 <h1 align="center">PulseBridge</h1>
 <p align="center"><strong>Read iPhone notifications on Windows over Bluetooth.</strong></p>
 <p align="center">
-  <a href="Cargo.toml"><img alt="Preview 0.3.9" src="https://img.shields.io/badge/preview-0.3.9-076bd9"></a>
+  <a href="https://github.com/ArgentNova/PulseBridge/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ArgentNova/PulseBridge?color=076bd9"></a>
   <img alt="Windows 11 x64" src="https://img.shields.io/badge/Windows_11-x64-076bd9">
   <img alt="Bluetooth Low Energy" src="https://img.shields.io/badge/Bluetooth_LE-ANCS-00836c">
   <a href="src"><img alt="Rust" src="https://img.shields.io/badge/Rust-native-353b47"></a>
@@ -22,11 +22,17 @@ It runs in the Windows tray and connects directly to your iPhone through [Apple 
 
 ## Get started
 
-You need **Windows 11 x64**, a Bluetooth Low Energy adapter and a nearby iPhone that supports ANCS. This preview is read-only: you can dismiss the PC popup without clearing the notification on your phone. Replies are not supported.
+You need **Windows 11 x64**, a Bluetooth Low Energy adapter and a nearby iPhone that supports ANCS. PulseBridge is read-only: you can dismiss the PC popup without clearing the notification on your phone. Replies are not supported.
 
 ### 1. Run PulseBridge
 
-If you have the portable package, extract `PulseBridge-Windows-x64.zip` and run `PulseBridge.exe`. The preview is unsigned. To build from this repository, install [stable Rust](https://rustup.rs/) with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. In PowerShell:
+**[Download for Windows x64](https://github.com/ArgentNova/PulseBridge/releases/latest/download/PulseBridge-Windows-x64.zip)** · [Release notes and checksum](https://github.com/ArgentNova/PulseBridge/releases/latest)
+
+Exit any older version from the tray, extract the portable ZIP to a new folder and run `PulseBridge.exe`. Your pairing and settings carry over. The build is unsigned.
+
+**Updates:** Starting in v0.4.0, PulseBridge checks GitHub at launch and every 24 hours. Open **关于与更新** (About & updates) to check manually, turn off automatic checks, snooze for a day or skip a version. A tray alert and a red dot indicate a new release. Downloads open in your browser. GitHub receives your IP address; checks send no messages or device IDs. Users of v0.3.9 and earlier must upgrade manually once.
+
+To build from this repository, install [stable Rust](https://rustup.rs/) with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. In PowerShell:
 
 ```powershell
 git clone https://github.com/ArgentNova/PulseBridge.git
@@ -96,4 +102,4 @@ Bug reports and translations are welcome. Include Windows and iOS versions, adap
 
 ## License
 
-The imported PulseBridge v0.3.9 source and tools retain their [MIT license](LICENSE-MIT), as declared in [Cargo.toml](Cargo.toml). The repository's original [Apache License 2.0](LICENSE) is preserved separately.
+PulseBridge source and tools use the [MIT license](LICENSE-MIT), as declared in [Cargo.toml](Cargo.toml). The repository's original [Apache License 2.0](LICENSE) is preserved separately.

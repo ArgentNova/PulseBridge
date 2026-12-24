@@ -2,7 +2,7 @@
 <h1 align="center">PulseBridge</h1>
 <p align="center"><strong>通过蓝牙，在 Windows 桌面查看 iPhone 通知。</strong></p>
 <p align="center">
-  <a href="../Cargo.toml"><img alt="预览版 0.3.9" src="https://img.shields.io/badge/preview-0.3.9-076bd9"></a>
+  <a href="https://github.com/ArgentNova/PulseBridge/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/ArgentNova/PulseBridge?color=076bd9"></a>
   <img alt="Windows 11 x64" src="https://img.shields.io/badge/Windows_11-x64-076bd9">
   <img alt="低功耗蓝牙" src="https://img.shields.io/badge/Bluetooth_LE-ANCS-00836c">
   <a href="../src"><img alt="Rust" src="https://img.shields.io/badge/Rust-native-353b47"></a>
@@ -22,11 +22,17 @@ PulseBridge 常驻 Windows 托盘，通过苹果的 [ANCS 通知服务](https://
 
 ## 快速开始
 
-准备一台支持低功耗蓝牙（BLE）的 **Windows 11 x64** 电脑，以及一部支持 ANCS 的 iPhone。当前预览版为单向同步：关闭电脑弹窗不会清除手机通知，暂不支持在电脑上回复。
+准备一台支持低功耗蓝牙（BLE）的 **Windows 11 x64** 电脑，以及一部支持 ANCS 的 iPhone。当前为单向同步：关闭电脑弹窗不会清除手机通知，暂不支持在电脑上回复。
 
 ### 1. 启动程序
 
-已有便携包时，解压 `PulseBridge-Windows-x64.zip`，双击 `PulseBridge.exe` 即可。预览版尚未签名。如需从源码构建，请先安装 [Rust stable](https://rustup.rs/)（MSVC 工具链）、Visual Studio C++ 生成工具和 Windows SDK，然后在 PowerShell 中运行：
+**[下载 Windows x64 便携版](https://github.com/ArgentNova/PulseBridge/releases/latest/download/PulseBridge-Windows-x64.zip)** · [版本说明与校验值](https://github.com/ArgentNova/PulseBridge/releases/latest)
+
+从托盘退出旧版，将 ZIP 解压到新文件夹，双击 `PulseBridge.exe`，原有配对和设置会保留。程序尚未签名。
+
+**更新提醒**：从 v0.4.0 起，默认在启动时及每 24 小时检查 GitHub 正式版。发现新版时会有托盘提醒和侧栏红点。在「关于与更新」可手动检查、关闭自动检查、稍后提醒（24 小时）或跳过此版本。点击「前往下载」会在浏览器打开发布页。GitHub 可看到请求的 IP 地址，检查时不会上传通知或设备标识。v0.3.9 及更早版本需先手动升级一次。
+
+如需从源码构建，请先安装 [Rust stable](https://rustup.rs/)（MSVC 工具链）、Visual Studio C++ 生成工具和 Windows SDK，然后在 PowerShell 中运行：
 
 ```powershell
 git clone https://github.com/ArgentNova/PulseBridge.git
@@ -96,4 +102,4 @@ cargo test --locked
 
 ## 许可证
 
-本次导入的 PulseBridge v0.3.9 源码与工具沿用 [MIT 许可证](../LICENSE-MIT)，与 [Cargo.toml](../Cargo.toml) 中的声明一致。仓库原有的 [Apache License 2.0](../LICENSE) 单独保留。
+PulseBridge 源码与工具采用 [MIT 许可证](../LICENSE-MIT)，与 [Cargo.toml](../Cargo.toml) 中的声明一致。仓库原有的 [Apache License 2.0](../LICENSE) 单独保留。

@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod apps;
 mod connection;
+mod updates;
 mod view;
 use connection::{Control, Request};
 use pulsebridge::{
@@ -122,6 +123,7 @@ struct App {
     save_failed: bool,
     content: Option<Preview>,
     apps: apps::Rules,
+    updates: updates::Updates,
     total: usize,
     latency: Option<f64>,
 }
@@ -226,10 +228,15 @@ impl App {
         n.uCallbackMessage = TRAY;
         n.hIcon = self.ui.tray_icon();
         let tip = wide(&format!(
-            "PulseBridge · {}{}",
+            "PulseBridge · {}{}{}",
             self.status.label(),
             if self.paused {
                 " · 弹窗已关闭"
+            } else {
+                ""
+            },
+            if self.updates.release().is_some() {
+                " · 有新版本"
             } else {
                 ""
             }
@@ -405,6 +412,10 @@ impl App {
     unsafe fn command(&mut self, id: usize) {
         match id {
             HELP => self.show_tutorial(),
+            updates::ABOUT => {
+                self.update_action(updates::ABOUT);
+                self.command(SHOW);
+            }
             MINIMIZE => {
                 ShowWindow(self.main, SW_MINIMIZE);
             }
@@ -578,6 +589,7 @@ unsafe fn menu(hwnd: HWND, tray: bool) {
     }
     item(SETTINGS, "蓝牙设置");
     item(DETAILS, "连接详情");
+    item(updates::ABOUT, "关于与更新");
     sep();
     item(EXIT, "退出程序");
     let mut pt: POINT = zeroed();
@@ -750,6 +762,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 a.frame();
                 return true;
             }
+            WM_TIMER if hwnd == a.main && w == updates::TIMER => a.check_updates(false),
+            updates::READY if hwnd == a.main => a.update_ready(),
             WM_TIMER if hwnd == a.popup && w == 1 && !a.expanded() => a.dismiss(),
             WM_SETTINGCHANGE => {
                 a.ui.animation_policy();
@@ -883,6 +897,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             DATA => a.messages(),
             TRAY if l as u32 == WM_LBUTTONUP => a.command(SHOW),
+            TRAY if l as u32 == NIN_BALLOONUSERCLICK => a.command(updates::ABOUT),
             TRAY if l as u32 == WM_RBUTTONUP => {
                 PostMessageW(hwnd, MENU, 1, 0);
             }
@@ -1051,6 +1066,7 @@ fn main() {
             save_failed: false,
             content: None,
             apps: apps::Rules::load(ui_test),
+            updates: updates::Updates::load(ui_test),
             total: 0,
             latency: None,
         };
@@ -1086,6 +1102,8 @@ fn main() {
             SendMessageW(main, DATA, 0, 0);
         } else {
             thread::spawn(move || connection::supervise(hwnd, control, tx));
+            SetTimer(main, updates::TIMER, 86_400_000, None);
+            PostMessageW(main, WM_TIMER, updates::TIMER, 0);
         }
         let mut msg = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

@@ -411,7 +411,7 @@ for offline in (False,True):
             assert len(preview_path())==1
             u.SendMessageW(main,0x111,16,0);key(32);assert bounds()==opened
             key(32);assert bounds()==folded
-            for key in [9]*15+[32]:u.SendMessageW(main,0x100,key,0)
+            for key in [9]*16+[32]:u.SendMessageW(main,0x100,key,0)
             assert not u.IsWindowVisible(popup)
             im=save(main,'target/reduced-motion.png')
             assert pixel(im,802,89)==(255,255,255)

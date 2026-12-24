@@ -2,7 +2,7 @@
 <h1 align="center">PulseBridge</h1>
 <p align="center"><strong>iPhone の通知を Bluetooth 経由で Windows のデスクトップに表示。</strong></p>
 <p align="center">
-  <a href="../Cargo.toml"><img alt="プレビュー版 0.3.9" src="https://img.shields.io/badge/preview-0.3.9-076bd9"></a>
+  <a href="https://github.com/ArgentNova/PulseBridge/releases/latest"><img alt="最新版" src="https://img.shields.io/github/v/release/ArgentNova/PulseBridge?color=076bd9"></a>
   <img alt="Windows 11 x64" src="https://img.shields.io/badge/Windows_11-x64-076bd9">
   <img alt="Bluetooth Low Energy" src="https://img.shields.io/badge/Bluetooth_LE-ANCS-00836c">
   <a href="../src"><img alt="Rust" src="https://img.shields.io/badge/Rust-native-353b47"></a>
@@ -26,7 +26,13 @@ Bluetooth Low Energy（BLE）対応の **Windows 11 x64** PC と、ANCS 対応�
 
 ### 1. 起動する
 
-ポータブル版をお持ちの場合は、`PulseBridge-Windows-x64.zip` を展開して `PulseBridge.exe` を起動します。プレビュー版にはデジタル署名がありません。ソースからビルドする場合は [Rust 安定版](https://rustup.rs/)（MSVC ツールチェーン）、Visual Studio の C++ ビルドツール、Windows SDK をインストールし、PowerShell で次のコマンドを実行します。
+**[Windows x64 版をダウンロード](https://github.com/ArgentNova/PulseBridge/releases/latest/download/PulseBridge-Windows-x64.zip)** · [リリースノートとチェックサム](https://github.com/ArgentNova/PulseBridge/releases/latest)
+
+通知領域から旧バージョンを終了し、ZIP を新しいフォルダーに展開して `PulseBridge.exe` を起動します。ペアリングと設定は引き継がれます。デジタル署名はありません。
+
+**更新通知**：v0.4.0 から、起動時と 24 時間ごとに GitHub の正式版を確認します。新版があると通知領域にお知らせが届き、サイドバーに赤い点が付きます。「关于与更新」では手動での確認、自動確認の無効化、通知の 24 時間延期、特定バージョンのスキップができます。ダウンロードページはブラウザーで開きます。GitHub には IP アドレスが伝わりますが、通知内容やデバイス識別子は送信しません。v0.3.9 以前からは一度手動で更新してください。
+
+ソースからビルドする場合は [Rust 安定版](https://rustup.rs/)（MSVC ツールチェーン）、Visual Studio の C++ ビルドツール、Windows SDK をインストールし、PowerShell で次のコマンドを実行します。
 
 ```powershell
 git clone https://github.com/ArgentNova/PulseBridge.git
@@ -96,4 +102,4 @@ Bluetooth を診断するには、通知領域からアプリを終了して `.\
 
 ## ライセンス
 
-今回追加した PulseBridge v0.3.9 のソースコードとツールには、[Cargo.toml](../Cargo.toml) に記載の [MIT ライセンス](../LICENSE-MIT)が適用されます。リポジトリに当初からある [Apache License 2.0](../LICENSE) も別途収録しています。
+PulseBridge のソースコードとツールには、[Cargo.toml](../Cargo.toml) に記載の [MIT ライセンス](../LICENSE-MIT)が適用されます。リポジトリに当初からある [Apache License 2.0](../LICENSE) も別途収録しています。

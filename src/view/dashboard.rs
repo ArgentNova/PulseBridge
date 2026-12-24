@@ -1,11 +1,13 @@
 use super::*;
+use crate::updates::{ABOUT, AUTO, CHECK, LATER, OPEN, SKIP};
 
 const BORDER: u32 = 0xdfe2e9;
 const SIDE: u32 = 0xf5f5f8;
-const NAV: [(usize, &str, &str, u32); 6] = [
+const NAV: [(usize, &str, &str, u32); 7] = [
     (11, "\u{e8ea}", "我的设备", LIGHT.accent),
     (12, "\u{ea8f}", "通知设置", 0x8955d8),
     (13, "\u{e9d9}", "连接详情", 0x008c72),
+    (ABOUT, "\u{e946}", "关于与更新", 0x4f5769),
     (14, "\u{e702}", "蓝牙设置", 0x246ae0),
     (1, "\u{e736}", "使用教程", 0x4f5769),
     (15, "\u{e713}", "外观设置", 0x4f5769),
@@ -108,7 +110,7 @@ impl Sheet<'_> {
             p.secondary,
             false,
         );
-        let ys = [61, 99, 137, h - 132, h - 94, h - 45];
+        let ys = [61, 99, 137, h - 170, h - 132, h - 94, h - 45];
         for ((id, icon, name, tint), y) in NAV.into_iter().zip(ys) {
             let selected = self.ui.page == id || (id == 12 && self.ui.page == APP_PAGE);
             let r = [8, y, s - 16, 35];
@@ -116,6 +118,10 @@ impl Sheet<'_> {
                 self.fill(r, 7., 0xe4e5eb);
             }
             self.button(id, r);
+            if id == ABOUT && app.updates.release().is_some() {
+                self.g
+                    .dot((s - 21) as f32, (y + 10) as f32, 3.6, 0xe54452, 1.);
+            }
             self.icon(
                 [10, y, 34, 35],
                 icon,
@@ -132,10 +138,10 @@ impl Sheet<'_> {
                     19,
                     if id == 11 { p.accent } else { tint },
                 );
-                self.label([s + 51, 0, 81, 56], name, 17, p.ink, true);
+                self.label([s + 51, 0, 94, 56], name, 17, p.ink, true);
             }
         }
-        for y in [h - 143, h - 53] {
+        for y in [h - 181, h - 53] {
             self.g
                 .line(&[(16., y as f32), ((s - 16) as f32, y as f32)], 0.9, BORDER);
         }
@@ -144,10 +150,17 @@ impl Sheet<'_> {
             Status::Connecting => 0xd9820b,
             _ => p.online,
         };
-        self.fill([s + 135, 14, 81, 28], 14., BORDER);
-        self.fill([s + 136, 15, 79, 26], 13., p.base);
-        self.g.dot((s + 150) as f32, 28., 3.5, status, 1.);
-        self.label([s + 161, 14, 52, 28], app.status.label(), 13, p.ink, false);
+        let badge = s + if self.ui.page == ABOUT { 151 } else { 135 };
+        self.fill([badge, 14, 81, 28], 14., BORDER);
+        self.fill([badge + 1, 15, 79, 26], 13., p.base);
+        self.g.dot((badge + 15) as f32, 28., 3.5, status, 1.);
+        self.label(
+            [badge + 26, 14, 52, 28],
+            app.status.label(),
+            13,
+            p.ink,
+            false,
+        );
         let pair = [w - 296, 11, 135, 34];
         self.button(16, pair);
         self.fill(pair, 7., mix(p.accent, p.ink, self.ui.strength(16) * 0.14));
@@ -408,6 +421,156 @@ impl Sheet<'_> {
         self.pager(right, h, offset, cap, app.apps.0.len());
         (targets, max)
     }
+    unsafe fn about(&mut self, app: &App, x: i32, right: i32) {
+        let p = self.p;
+        let u = &app.updates;
+        let width = right - x;
+        self.row([x, 78, width, 84], false);
+        self.ui.logo.draw(&self.g, (x + 43) as f32, 120., 44.);
+        self.label(
+            [x + 82, 91, width - 222, 30],
+            &format!("PulseBridge   v{}", updates::CURRENT),
+            18,
+            p.ink,
+            true,
+        );
+        self.label(
+            [x + 82, 122, width - 222, 24],
+            u.status,
+            13,
+            p.secondary,
+            false,
+        );
+        let check = [right - 128, 102, 108, 36];
+        if !u.checking() {
+            self.button(CHECK, check);
+        }
+        self.fill(
+            check,
+            7.,
+            mix(p.accent, p.ink, self.ui.strength(CHECK) * 0.14),
+        );
+        self.centered(
+            check,
+            if u.checking() {
+                "检查中…"
+            } else {
+                "检查更新"
+            },
+            14,
+            p.base,
+            true,
+        );
+        self.row([x, 174, width, 72], false);
+        self.icon([x + 21, 174, 44, 72], "\u{e895}", 21, p.accent);
+        self.label(
+            [x + 82, 184, width - 176, 25],
+            "自动检查更新",
+            15,
+            p.ink,
+            true,
+        );
+        self.label(
+            [x + 82, 210, width - 176, 24],
+            if u.auto() {
+                "启动时和每 24 小时检查 GitHub 正式版"
+            } else {
+                "仅在手动检查时访问 GitHub"
+            },
+            13,
+            p.secondary,
+            false,
+        );
+        self.button(AUTO, [x, 174, width, 72]);
+        self.switch_at(right - 56, 210, if u.auto() { 1. } else { 0. });
+        if let Some(r) = u.release() {
+            self.row([x, 258, width, 184], true);
+            self.label(
+                [x + 22, 270, width - 170, 28],
+                &format!("新版 {} 已发布", r.version),
+                16,
+                p.accent,
+                true,
+            );
+            self.label(
+                [right - 144, 270, 130, 28],
+                &format!("Windows · {} KB", r.kib),
+                13,
+                p.secondary,
+                false,
+            );
+            if r.notes.is_empty() {
+                self.label(
+                    [x + 22, 303, width - 44, 24],
+                    "在 GitHub 上查看完整更新日志和下载文件。",
+                    14,
+                    p.ink,
+                    false,
+                );
+            }
+            for (i, line) in r.notes.iter().enumerate() {
+                self.label(
+                    [x + 22, 302 + 25 * i as i32, width - 44, 25],
+                    &format!("•  {line}"),
+                    14,
+                    p.ink,
+                    false,
+                );
+            }
+            if !u.checking() {
+                for (id, label, pos) in [
+                    (SKIP, "跳过此版本", x + 12),
+                    (LATER, "稍后提醒", right - 246),
+                ] {
+                    self.button(id, [pos, 390, 100, 36]);
+                    self.centered([pos, 390, 100, 36], label, 14, p.secondary, false);
+                }
+            }
+            let open = [right - 142, 390, 122, 36];
+            self.button(OPEN, open);
+            self.fill(
+                open,
+                7.,
+                mix(p.accent, p.ink, self.ui.strength(OPEN) * 0.14),
+            );
+            self.centered(open, "前往下载  ↗", 14, p.base, true);
+        } else {
+            self.row([x, 258, width, 72], false);
+            self.icon([x + 21, 258, 44, 72], "\u{e8a5}", 21, p.accent);
+            self.label([x + 82, 268, width - 220, 25], "版本记录", 15, p.ink, true);
+            self.label(
+                [x + 82, 294, width - 220, 24],
+                "查看发布说明，手动下载 Windows 便携版",
+                13,
+                p.secondary,
+                false,
+            );
+            self.button(OPEN, [x, 258, width, 72]);
+            self.centered(
+                [right - 114, 258, 102, 72],
+                "GitHub  ↗",
+                14,
+                p.accent,
+                false,
+            );
+        }
+        self.label(
+            [
+                x + 2,
+                if u.release().is_some() { 451 } else { 342 },
+                width - 4,
+                27,
+            ],
+            if u.save_error {
+                "更新设置未能保存，请检查本地目录权限。"
+            } else {
+                "检查更新只获取公开版本信息，不会上传通知或设备标识。"
+            },
+            13,
+            p.secondary,
+            false,
+        );
+    }
     unsafe fn settings(&mut self, app: &App, x: i32, right: i32) {
         let p = self.p;
         let ui = self.ui;
@@ -593,6 +756,7 @@ impl App {
             }
             19 => self.command(TEST),
             29 => self.long_example(),
+            ABOUT..=SKIP => self.update_action(id),
             APP_PAGE => {
                 self.ui.page = if self.ui.page == APP_PAGE {
                     12
@@ -645,6 +809,9 @@ impl App {
             sheet.devices(self, s + 24, w - 24, h)
         } else if self.ui.page == APP_PAGE {
             sheet.sources(self, s + 24, w - 24, h)
+        } else if self.ui.page == ABOUT {
+            sheet.about(self, s + 24, w - 24);
+            (vec![], 0)
         } else {
             sheet.settings(self, s + 24, w - 24);
             (vec![], 0)
@@ -659,7 +826,13 @@ impl App {
         let down_ok = self.ui.down < 31 || valid(self.ui.down);
         for &(id, [x, y, bw, bh]) in &sheet.buttons {
             if focus_ok && id == self.ui.focus {
-                let focus = if id == 16 { p.base } else { p.accent };
+                let focus = if matches!(id, 16 | CHECK)
+                    || (id == OPEN && self.updates.release().is_some())
+                {
+                    p.base
+                } else {
+                    p.accent
+                };
                 sheet.fill([x + 6, y + bh - 3, bw - 12, 2], 1., focus);
             }
         }

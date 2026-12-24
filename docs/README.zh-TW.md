@@ -2,7 +2,7 @@
 <h1 align="center">PulseBridge</h1>
 <p align="center"><strong>透過藍牙，在 Windows 桌面查看 iPhone 通知。</strong></p>
 <p align="center">
-  <a href="../Cargo.toml"><img alt="預覽版 0.3.9" src="https://img.shields.io/badge/preview-0.3.9-076bd9"></a>
+  <a href="https://github.com/ArgentNova/PulseBridge/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/ArgentNova/PulseBridge?color=076bd9"></a>
   <img alt="Windows 11 x64" src="https://img.shields.io/badge/Windows_11-x64-076bd9">
   <img alt="低功耗藍牙" src="https://img.shields.io/badge/Bluetooth_LE-ANCS-00836c">
   <a href="../src"><img alt="Rust" src="https://img.shields.io/badge/Rust-native-353b47"></a>
@@ -26,7 +26,13 @@ PulseBridge 常駐 Windows 系統匣，透過 Apple 的 [ANCS 通知服務](http
 
 ### 1. 啟動程式
 
-如果已有免安裝版，解壓縮 `PulseBridge-Windows-x64.zip` 後執行 `PulseBridge.exe`。預覽版尚未經過數位簽章。若要自行編譯，請安裝 [Rust 穩定版](https://rustup.rs/)（MSVC 工具鏈）、Visual Studio C++ 建置工具和 Windows SDK，然後在 PowerShell 執行：
+**[下載 Windows x64 免安裝版](https://github.com/ArgentNova/PulseBridge/releases/latest/download/PulseBridge-Windows-x64.zip)** · [版本說明與校驗值](https://github.com/ArgentNova/PulseBridge/releases/latest)
+
+請先從系統匣結束舊版，將 ZIP 解壓縮至新資料夾，再執行 `PulseBridge.exe`。原有配對與設定會保留。程式尚未經過數位簽章。
+
+**更新提醒**：從 v0.4.0 起，預設在啟動時及每 24 小時檢查 GitHub 正式版。有新版時，系統匣會發出提醒，側邊欄也會顯示紅點。在「关于与更新」可手動檢查、關閉自動檢查、延後一天提醒或略過此版本。下載頁面會在瀏覽器開啟。GitHub 能看到請求的 IP 位址，檢查時不會上傳通知或裝置識別碼。v0.3.9 及更早版本需先手動升級一次。
+
+若要自行編譯，請安裝 [Rust 穩定版](https://rustup.rs/)（MSVC 工具鏈）、Visual Studio C++ 建置工具和 Windows SDK，然後在 PowerShell 執行：
 
 ```powershell
 git clone https://github.com/ArgentNova/PulseBridge.git
@@ -96,4 +102,4 @@ cargo test --locked
 
 ## 授權條款
 
-匯入的 PulseBridge v0.3.9 原始碼與工具沿用 [MIT 授權條款](../LICENSE-MIT)，與 [Cargo.toml](../Cargo.toml) 的宣告一致。儲存庫原有的 [Apache License 2.0](../LICENSE) 另行保留。
+PulseBridge 原始碼與工具採用 [MIT 授權條款](../LICENSE-MIT)，與 [Cargo.toml](../Cargo.toml) 的宣告一致。儲存庫原有的 [Apache License 2.0](../LICENSE) 另行保留。

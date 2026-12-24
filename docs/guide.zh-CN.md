@@ -1,6 +1,12 @@
-# PulseBridge 0.3.9 · iPhone → Windows
+# PulseBridge 0.4.0 · iPhone → Windows
 
-Windows 11 x64 便携预览版。双击 **PulseBridge.exe**，无需安装 Rust、手机伴侣 App 或云服务。只读接收 iOS 通过 ANCS 共享的通知。此版本未签名。
+Windows 11 x64 便携版。双击 **PulseBridge.exe**，无需安装 Rust 或手机伴侣 App。通过蓝牙只读接收 iOS 通过 ANCS 共享的通知。此版本未签名。
+
+## 检查和安装更新
+
+- 左下角或托盘菜单打开「关于与更新」。默认在启动时及每 24 小时通过 HTTPS 访问 `api.github.com` 读取最新正式版信息。GitHub 能看到网络请求的 IP 地址；请求不包含通知内容、设备标识或配对信息。自动检查可关闭，不影响蓝牙同步。手动点击「检查更新」仍可检查。
+- 有新版时，侧栏显示红点，并通过 Windows 托盘发送提醒。系统可能限制托盘提醒。点击「稍后提醒」可暂停该版本的提醒 24 小时，下次自动检查时生效；「跳过此版本」仅跳过该版本。提醒偏好保存在 `%LOCALAPPDATA%\PulseBridge\updates.txt`。
+- 点击「前往下载」打开 [GitHub Releases](https://github.com/ArgentNova/PulseBridge/releases/latest)，下载 `PulseBridge-Windows-x64.zip`。在下载目录运行 `Get-FileHash .\PulseBridge-Windows-x64.zip -Algorithm SHA256`，与发布页的 `SHA256SUMS.txt` 核对。退出托盘中的旧版，解压到新目录并运行 `PulseBridge.exe`，保留原有配对和偏好。程序不会自动覆盖文件。
 
 ## 第一次使用
 
