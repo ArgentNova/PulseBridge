@@ -101,12 +101,6 @@ pub struct Phone {
 }
 
 pub fn phones(stop: impl Fn() -> bool) -> Result<Vec<Phone>> {
-    scan_phones(stop, |_| {})
-}
-pub fn scan_phones(
-    stop: impl Fn() -> bool,
-    mut on_connected: impl FnMut(&Phone),
-) -> Result<Vec<Phone>> {
     let query = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?;
     let entries = timed(DeviceInformation::FindAllAsyncAqsFilter(&query)?, 5, &stop)?;
     let category = BluetoothLEAppearanceCategories::Phone()?;
@@ -135,9 +129,6 @@ pub fn scan_phones(
                     name
                 },
             };
-            if dev.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Connected) {
-                on_connected(&phone);
-            }
             phones.push(phone);
         }
     }
@@ -218,7 +209,7 @@ fn buffer(v: &[u8]) -> WinResult<IBuffer> {
     writer.DetachBuffer()
 }
 
-// Bounded, user-initiated pairing window. The local service has no access to
+// Auxiliary advertising for pairing or reconnect. The local service has no access to
 // messages: an encrypted read returns only the protocol version.
 pub struct Pairing {
     host: GattServiceProvider,
@@ -324,10 +315,27 @@ impl Pairing {
             if pair.active()? {
                 break;
             }
-            if pair.host.AdvertisementStatus()? == GattServiceProviderAdvertisementStatus::Aborted {
+            let status = pair.host.AdvertisementStatus()?;
+            if status == GattServiceProviderAdvertisementStatus::Aborted
+                || (!discoverable
+                    && matches!(
+                        status,
+                        GattServiceProviderAdvertisementStatus::Stopped
+                            | GattServiceProviderAdvertisementStatus::Created
+                    ))
+            {
                 pair.host.StopAdvertising()?;
                 pause(4)?;
                 pair.host.StartAdvertisingWithParameters(&p)?;
+            }
+            if !discoverable
+                && matches!(
+                    pair.solicitation.Status()?,
+                    BluetoothLEAdvertisementPublisherStatus::Aborted
+                        | BluetoothLEAdvertisementPublisherStatus::Stopped
+                )
+            {
+                pair.solicitation.Start()?;
             }
         }
         Ok(pair)
@@ -347,11 +355,14 @@ impl Pairing {
                 GattServiceProviderAdvertisementStatus::StartedWithoutAllAdvertisementData =>
                     "StartedPartial",
                 GattServiceProviderAdvertisementStatus::Aborted => "Aborted",
+                GattServiceProviderAdvertisementStatus::Stopped => "Stopped",
+                GattServiceProviderAdvertisementStatus::Created => "Created",
                 _ => "NotStarted",
             },
             match self.solicitation.Status()? {
                 BluetoothLEAdvertisementPublisherStatus::Started => "Started",
                 BluetoothLEAdvertisementPublisherStatus::Aborted => "Aborted",
+                BluetoothLEAdvertisementPublisherStatus::Waiting => "Waiting",
                 _ => "NotStarted",
             },
             self.error.load(Ordering::Relaxed)
@@ -513,16 +524,28 @@ pub fn listen(
     info: &DeviceInformation,
     refresh: bool,
     stop: impl Fn() -> bool,
-    emit: impl FnMut(Update),
+    mut emit: impl FnMut(Update),
 ) -> Result<()> {
     let link = Link::open(info)?;
-    run_link(link, refresh, stop, emit)
+    // The command-line probe starts from a registered service. The desktop
+    // supervisor instead starts its bounded solicitation *before* discovery.
+    let mut host = if link.dev.ConnectionStatus()? != BluetoothConnectionStatus::Connected {
+        Pairing::begin_until(false, &stop).ok()
+    } else {
+        None
+    };
+    run_link(link, refresh, stop, |event| {
+        if matches!(event, Update::Ready(_)) {
+            host = None;
+        }
+        emit(event);
+    })
 }
 
 // Owned by the supervisor, not by an individual subscription attempt. Windows
 // can complete the connection while discovery is backing off between attempts.
 pub struct Attachment {
-    id: String,
+    phone: Phone,
     dev: BluetoothLEDevice,
     keep: Option<GattSession>,
     connection_token: Option<i64>,
@@ -530,24 +553,36 @@ pub struct Attachment {
 }
 impl Attachment {
     pub fn open(phone: &Phone, stop: impl Fn() -> bool) -> Result<Self> {
-        Self::open_observed(phone, stop, |_| {})
+        Self::open_observed(&phone.id, stop, |_, _| {})
     }
     pub fn open_observed(
-        phone: &Phone,
+        id: &str,
         stop: impl Fn() -> bool,
-        notify: impl Fn(bool) + Send + Sync + 'static,
+        notify: impl Fn(&Phone, bool) + Send + Sync + 'static,
     ) -> Result<Self> {
         let dev = timed(
-            BluetoothLEDevice::FromIdAsync(&windows::core::HSTRING::from(&phone.id))?,
+            BluetoothLEDevice::FromIdAsync(&windows::core::HSTRING::from(id))?,
             5,
             &stop,
         )?;
-        if !dev.DeviceInformation()?.Pairing()?.IsPaired()? {
+        if !dev.DeviceId()?.to_string().eq_ignore_ascii_case(id)
+            || !dev.DeviceInformation()?.Pairing()?.IsPaired()?
+        {
             return Err("手机配对已失效".into());
         }
+        let name = dev.Name().unwrap_or_default().to_string();
+        let phone = Phone {
+            id: id.to_owned(),
+            name: if name.is_empty() {
+                "iPhone".into()
+            } else {
+                name
+            },
+        };
         // Subscribe before sampling, including the entire discovery and retry
         // window. ANCS authorization can take seconds after LE connects.
-        let notify = Arc::new(notify);
+        let observed = phone.clone();
+        let notify = Arc::new(move |online| notify(&observed, online));
         let changed = notify.clone();
         let connection_token = dev.ConnectionStatusChanged(&TypedEventHandler::<
             BluetoothLEDevice,
@@ -589,20 +624,29 @@ impl Attachment {
             .ok()
         });
         Ok(Self {
-            id: phone.id.clone(),
+            phone,
             dev,
             keep,
             connection_token: Some(connection_token),
             session_token,
         })
     }
-    pub fn matches(&self, phone: &Phone) -> bool {
-        self.id == phone.id
+    pub fn matches_id(&self, id: &str) -> bool {
+        self.phone.id.eq_ignore_ascii_case(id)
             && self.dev.ConnectionStatus().is_ok()
             && self.keep.as_ref().is_none_or(|s| s.SessionStatus().is_ok())
     }
-    pub fn connected(&self) -> bool {
+    pub fn phone(&self) -> &Phone {
+        &self.phone
+    }
+    pub fn paired(&self) -> Result<bool> {
+        Ok(self.dev.DeviceInformation()?.Pairing()?.IsPaired()?)
+    }
+    pub fn ble_connected(&self) -> bool {
         self.dev.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Connected)
+    }
+    pub fn connected(&self) -> bool {
+        self.ble_connected()
             || self.keep.as_ref().and_then(|s| s.SessionStatus().ok())
                 == Some(GattSessionStatus::Active)
     }
@@ -613,7 +657,7 @@ impl Attachment {
         mut emit: impl FnMut(Update),
     ) -> Result<()> {
         let dev = &self.dev;
-        if !dev.DeviceInformation()?.Pairing()?.IsPaired()? {
+        if !self.paired()? {
             return Err("手机配对已失效".into());
         }
         let mode = if uncached {
@@ -639,6 +683,9 @@ impl Attachment {
         }
         if discovered.Status()? == GattCommunicationStatus::AccessDenied {
             return Err("请允许共享系统通知".into());
+        }
+        if discovered.Status()? == GattCommunicationStatus::Unreachable {
+            return Err("已配对的 iPhone 暂不可达，正在等待蓝牙恢复".into());
         }
         if discovered.Status()? != GattCommunicationStatus::Success
             || discovered.Services()?.Size()? == 0
@@ -682,29 +729,6 @@ fn run_link(
     mut emit: impl FnMut(Update),
 ) -> Result<()> {
     let offline = link.dev.ConnectionStatus()? != BluetoothConnectionStatus::Connected;
-    let _reconnect = if offline {
-        emit(Update::Status(
-            "已找到配对记录，正在请求 iPhone 恢复蓝牙连接…".into(),
-        ));
-        match Pairing::begin_until(false, &stop) {
-            Ok(host) => {
-                let text = if host.active()? {
-                    "正在等待 iPhone 恢复连接。"
-                } else {
-                    "本机广播未就绪，正在尝试系统连接。请在 iPhone 蓝牙页点选电脑。"
-                };
-                emit(Update::Status(text.into()));
-                Some(host)
-            }
-            Err(e) => {
-                emit(Update::Status(format!("辅助广播不可用，尝试系统连接：{e}")));
-                None
-            }
-        }
-    } else {
-        emit(Update::Status("正在发现 ANCS 特征…".into()));
-        None
-    };
     // Re-discover the phone's service instead of relying solely on the cached
     // service path. An iPhone reconnect can change the GATT service instance.
     if refresh && offline && !stop() {
@@ -847,9 +871,13 @@ fn run_link(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                if link.session.SessionStatus()? == GattSessionStatus::Active {
+                // A missed disconnect callback can leave a stale Active session.
+                // Tolerate a brief lag between Windows' two status signals.
+                let session = link.session.SessionStatus()? == GattSessionStatus::Active;
+                let ble = link.dev.ConnectionStatus()? == BluetoothConnectionStatus::Connected;
+                if session && ble {
                     closed_since = None;
-                } else if link.dev.ConnectionStatus()? != BluetoothConnectionStatus::Connected
+                } else if (!session && !ble)
                     || closed_since.get_or_insert_with(Instant::now).elapsed()
                         >= Duration::from_secs(2)
                 {

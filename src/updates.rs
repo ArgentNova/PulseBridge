@@ -23,6 +23,21 @@ pub const SKIP: usize = 99;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version([u32; 3]);
 impl Version {
+    // Only the locally built binary can have a prerelease suffix. Remote tags
+    // must still pass the strict numeric parser below.
+    fn current() -> Self {
+        Self::parse(concat!(
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_MINOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_PATCH")
+        ))
+        .unwrap()
+    }
+    fn newer_than(self, local: Self, prerelease: bool) -> bool {
+        self > local || (prerelease && self == local)
+    }
     fn parse(text: &str) -> Option<Self> {
         let mut parts = text.split('.');
         let mut numbers = [0; 3];
@@ -160,9 +175,12 @@ impl Updates {
                     if std::env::args().any(|a| a == "--update-failed") {
                         None
                     } else {
-                        let mut version = Version::parse(CURRENT).unwrap();
+                        let mut version = Version::current();
                         if std::env::args().any(|a| a == "--update-available") {
                             version.0[2] += 1;
+                        } else if !env!("CARGO_PKG_VERSION_PRE").is_empty() {
+                            // Simulate no newer stable release for a development build.
+                            version = Version([0, 0, 0]);
                         }
                         Some(Release {
                             version,
@@ -209,7 +227,10 @@ impl Updates {
         };
         self.available = None;
         let v = release.version;
-        if v <= Version::parse(CURRENT).unwrap() {
+        if !v.newer_than(
+            Version::current(),
+            !env!("CARGO_PKG_VERSION_PRE").is_empty(),
+        ) {
             self.status = "当前已是最新版本";
             return false;
         }
@@ -316,6 +337,13 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stable_build_supersedes_its_development_build() {
+        let local = Version([0, 4, 1]);
+        assert!(local.newer_than(local, true));
+        assert!(!local.newer_than(local, false));
+        assert!(!Version([0, 4, 0]).newer_than(local, true));
+    }
     #[test]
     fn stable_versions_are_numeric() {
         assert!(Version::parse("0.10.0").unwrap() > Version::parse("0.9.99").unwrap());

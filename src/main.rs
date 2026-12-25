@@ -311,6 +311,13 @@ impl App {
                     self.hint = name;
                 }
                 Message::Target(phone) => {
+                    if !self
+                        .phones
+                        .iter()
+                        .any(|p| p.id.eq_ignore_ascii_case(&phone.id))
+                    {
+                        self.phones.push(phone.clone());
+                    }
                     self.active_id = phone.id;
                     self.phone = phone.name;
                 }

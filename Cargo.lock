@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "pulsebridge"
-version = "0.4.0"
+version = "0.4.1-dev.1"
 dependencies = [
  "serde_json",
  "windows",

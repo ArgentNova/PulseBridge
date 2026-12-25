@@ -1,7 +1,9 @@
 use super::{ble, Message, PostMessageW, Update, DATA, HWND};
 use ble::Phone;
 use std::{
+    cell::Cell,
     fs,
+    io::Write,
     path::PathBuf,
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -9,7 +11,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub fn setting(file: &str) -> Option<PathBuf> {
@@ -77,6 +79,12 @@ fn newly_paired<'a>(phones: &'a [Phone], previous: &[Phone]) -> Option<&'a Phone
 fn backoff(n: usize) -> u64 {
     [1, 2, 4, 8, 15][n.min(4)]
 }
+fn needs_discovery(pairing: bool, target: Option<&str>) -> bool {
+    pairing || target.is_none()
+}
+fn picker_due(last: Option<Instant>, missing: bool, now: Instant) -> bool {
+    last.is_none_or(|t| missing && now.duration_since(t) >= Duration::from_secs(60))
+}
 fn wait(seconds: u64, stop: impl Fn() -> bool) {
     for _ in 0..seconds * 10 {
         if stop() {
@@ -84,6 +92,126 @@ fn wait(seconds: u64, stop: impl Fn() -> bool) {
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+// Times are monotonic. A failed GATT request takes time of its own, so retry
+// counts alone cannot reliably schedule maintenance after a long absence.
+#[derive(Default)]
+struct Recovery {
+    failures: usize,
+    failed_since: Option<Instant>,
+    last_broadcast: Option<Instant>,
+    awaiting_ble: bool,
+}
+impl Recovery {
+    fn failed(&mut self, now: Instant) {
+        self.failed_since.get_or_insert(now);
+        self.failures = self.failures.saturating_add(1);
+    }
+    fn rebuild_due(&self, now: Instant) -> bool {
+        self.failures >= 3
+            && self
+                .failed_since
+                .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(60))
+    }
+    fn reopened(&mut self, now: Instant) {
+        // Retain the backoff across failed rebuilds. Only Ready resets it.
+        self.failed_since = self.failed_since.map(|_| now);
+    }
+    fn fresh_discovery(&mut self, reopened: bool, online: bool) -> bool {
+        let returned = self.awaiting_ble && online;
+        self.awaiting_ble = !online;
+        reopened || returned || self.failures.is_multiple_of(2)
+    }
+    fn start_broadcast(&mut self, now: Instant, connected: bool) -> bool {
+        if connected
+            || self
+                .last_broadcast
+                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(25))
+        {
+            return false;
+        }
+        self.last_broadcast = Some(now);
+        true
+    }
+}
+
+// A failed discovery may return in milliseconds. Keep the solicitation alive
+// across retries, stopping on reconnect, cancellation, invalidation or expiry.
+#[derive(Default)]
+struct Assist(Cell<Option<(Instant, ble::Pairing)>>);
+impl Assist {
+    fn update(&self, stop: impl FnOnce() -> bool, trace: &Trace) {
+        if let Some((start, host)) = self.0.take() {
+            if !stop() && start.elapsed() < Duration::from_secs(20) {
+                self.0.set(Some((start, host)));
+            } else if let Ok(status) = host.diagnostic() {
+                trace.record(&format!("end {status}"));
+            }
+        }
+    }
+    fn stop(&self, trace: &Trace) {
+        self.update(|| true, trace);
+    }
+}
+
+// Opt-in for unattended return tests. Never pass device IDs, names, raw
+// errors (which may contain paths), or ANCS payloads to this writer.
+struct Trace(Option<PathBuf>);
+impl Trace {
+    fn new() -> Self {
+        Self(if std::env::args().any(|a| a == "--trace-connection") {
+            setting("connection.log")
+                .filter(|path| fs::create_dir_all(path.parent().unwrap()).is_ok())
+        } else {
+            None
+        })
+    }
+    fn record(&self, event: &str) {
+        let Some(path) = &self.0 else { return };
+        if fs::metadata(path).is_ok_and(|m| m.len() >= 256 * 1024)
+            && fs::rename(path, path.with_extension("previous.log")).is_err()
+        {
+            return;
+        }
+        if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(path) {
+            let t = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default();
+            let _ = writeln!(f, "{} {event}", t.as_millis());
+        }
+    }
+}
+
+// A background scan only populates the device picker. It never selects a
+// different phone, starts a subscription, or blocks the notification loop.
+fn refresh_picker(
+    hwnd: usize,
+    control: Arc<Control>,
+    generation: usize,
+    tx: SyncSender<(usize, Message)>,
+) {
+    let _ = thread::Builder::new()
+        .name("paired-phones".into())
+        .spawn(move || {
+            let started = Instant::now();
+            let cancelled =
+                || control.current() != generation || started.elapsed() >= Duration::from_secs(45);
+            if cancelled() || ble::init().is_err() {
+                return;
+            }
+            let list = ble::phones(cancelled);
+            unsafe {
+                windows::Win32::System::WinRT::RoUninitialize();
+            }
+            if let Ok(list) = list {
+                if !cancelled() && tx.send((generation, Message::Devices(list))).is_ok() {
+                    unsafe {
+                        PostMessageW(hwnd as HWND, DATA, 0, 0);
+                    }
+                }
+            }
+        });
 }
 
 pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Message)>) {
@@ -98,6 +226,8 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
         send(0, Message::Offline("无法初始化蓝牙".into(), e.to_string()));
         return;
     }
+    let trace = Trace::new();
+    trace.record(concat!("start ", env!("CARGO_PKG_VERSION")));
     let mut remembered = load("last-device.txt");
     // A manual selection takes effect for retries immediately; persist it only
     // once both ANCS subscriptions have been verified.
@@ -117,91 +247,103 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
         let mut baseline = None;
         let mut host = None;
         let mut attachment: Option<ble::Attachment> = None;
-        let mut retries = 0;
+        let assist = Assist::default();
+        let mut recovery = Recovery::default();
+        let last_scan = Cell::new(None);
+        let refresh = |missing: bool| {
+            let now = Instant::now();
+            if picker_due(last_scan.get(), missing, now) {
+                last_scan.set(Some(now));
+                trace.record("picker background");
+                refresh_picker(hwnd, control.clone(), generation, tx.clone());
+            }
+        };
         while !stopped() {
             let mut subscribed = false;
             let mut hint = "连接中断，正在自动重试";
             let mut quick = false;
+            let mut stage = "radio";
             let outcome = (|| -> ble::Result<()> {
-                if !ble::radio_on(stopped)? {
+                if !ble::radio_on(|| {
+                    assist.update(stopped, &trace);
+                    stopped()
+                })? {
+                    assist.stop(&trace);
                     attachment = None;
                     host = None;
                     hint = "请打开电脑蓝牙";
                     quick = true;
                     return Err(hint.into());
                 }
-                let list = ble::scan_phones(stopped, |phone| {
-                    // Report the saved phone as soon as Windows identifies it,
-                    // before the slower enumeration of registered services.
-                    if !pairing
-                        && attachment.is_none()
-                        && target
-                            .as_deref()
-                            .is_some_and(|id| id.eq_ignore_ascii_case(&phone.id))
-                    {
-                        post(Message::Bluetooth(phone.clone()));
-                    }
-                })?;
-                if stopped() {
-                    return Ok(());
-                }
-                post(Message::Devices(list.clone()));
-                if pairing {
-                    let (previous, started) = baseline.get_or_insert_with(|| {
-                        post(Message::Wizard);
-                        host = ble::Pairing::begin_until(true, stopped).ok();
-                        (list.clone(), Instant::now())
-                    });
-                    if let Some(p) = newly_paired(&list, previous) {
-                        target = Some(p.id.clone());
-                        preferred = target.clone();
-                        pairing = false;
-                        retries = 0;
-                        post(Message::PairDone);
-                    } else if started.elapsed() < Duration::from_secs(120) {
-                        post(Message::Connecting("请在两端确认配对码".into()));
-                        wait(1, stopped);
+                if needs_discovery(pairing, target.as_deref()) {
+                    stage = "enumerate";
+                    trace.record("enumerate foreground");
+                    let list = ble::phones(stopped)?;
+                    if stopped() {
                         return Ok(());
-                    } else {
-                        pairing = false;
-                        post(Message::PairDone);
                     }
-                    host = None;
-                }
-                if list.is_empty() {
-                    attachment = None;
-                    hint = "点击右上角「配对新 iPhone」开始配对";
-                    quick = true;
-                    return Err(hint.into());
-                }
-                let Some(phone) = choose(&list, target.as_deref()) else {
-                    attachment = None;
-                    hint = if target.is_some() {
-                        "未找到上次的手机，请选择其他设备"
-                    } else {
-                        "请从设备列表中选择手机"
+                    post(Message::Devices(list.clone()));
+                    if pairing {
+                        let (previous, started) = baseline.get_or_insert_with(|| {
+                            post(Message::Wizard);
+                            host = ble::Pairing::begin_until(true, stopped).ok();
+                            (list.clone(), Instant::now())
+                        });
+                        if let Some(p) = newly_paired(&list, previous) {
+                            target = Some(p.id.clone());
+                            preferred = target.clone();
+                            pairing = false;
+                            recovery = Recovery::default();
+                            post(Message::PairDone);
+                        } else if started.elapsed() < Duration::from_secs(120) {
+                            post(Message::Connecting("请在两端确认配对码".into()));
+                            wait(1, stopped);
+                            return Ok(());
+                        } else {
+                            pairing = false;
+                            post(Message::PairDone);
+                        }
+                        host = None;
+                    }
+                    if list.is_empty() {
+                        attachment = None;
+                        hint = "点击右上角「配对新 iPhone」开始配对";
+                        quick = true;
+                        return Err(hint.into());
+                    }
+                    let Some(phone) = choose(&list, target.as_deref()) else {
+                        attachment = None;
+                        hint = if target.is_some() {
+                            "未找到上次的手机，请选择其他设备"
+                        } else {
+                            "请从设备列表中选择手机"
+                        };
+                        quick = true;
+                        return Err(hint.into());
                     };
-                    quick = true;
-                    return Err(hint.into());
-                };
-                target = Some(phone.id.clone());
-                post(Message::Target(phone.clone()));
-                if !attachment.as_ref().is_some_and(|a| a.connected()) {
-                    post(Message::Connecting(phone.name.clone()));
+                    target = Some(phone.id.clone());
+                    last_scan.set(Some(Instant::now()));
                 }
-                // The first attempt also works before Windows has cached ANCS.
-                // Alternate with cached subscriptions on subsequent retries.
-                let fresh = retries % 2 == 0;
-                if attachment.as_ref().is_none_or(|a| !a.matches(phone))
-                    || (retries > 0 && retries % 6 == 0)
-                {
+                let id = target.as_deref().expect("selected phone");
+                stage = "open";
+                if attachment.as_ref().is_some_and(|a| {
+                    !a.matches_id(id)
+                        || !a.paired().unwrap_or(false)
+                        || recovery.rebuild_due(Instant::now())
+                }) {
+                    trace.record("rebuild attachment");
+                    assist.stop(&trace);
                     attachment = None;
+                }
+                let reopened = attachment.is_none();
+                if reopened {
+                    trace.record("open by-id");
+                    hint = "无法打开上次的手机，请检查配对或选择其他设备";
                     let signals = tx.clone();
-                    let observed = phone.clone();
                     attachment = Some(ble::Attachment::open_observed(
-                        phone,
+                        id,
                         stopped,
-                        move |online| {
+                        move |observed, online| {
                             let msg = if online {
                                 Message::Bluetooth(observed.clone())
                             } else {
@@ -214,21 +356,67 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                             }
                         },
                     )?);
+                    recovery.reopened(Instant::now());
                 }
                 if stopped() {
                     return Ok(());
                 }
                 let active = attachment.as_ref().unwrap();
+                let phone = active.phone();
+                post(Message::Target(phone.clone()));
                 if active.connected() {
                     post(Message::Bluetooth(phone.clone()));
+                } else {
+                    post(Message::Connecting(phone.name.clone()));
                 }
-                let result = active.listen(fresh, stopped, |event| {
+                // Solicitation must be reachable even when service discovery
+                // never succeeds. It is optional, non-discoverable and bounded.
+                let started = Instant::now();
+                let connected = active.ble_connected();
+                assist.update(|| connected, &trace);
+                if recovery.start_broadcast(started, connected) {
+                    post(Message::Rx(Update::Status(
+                        "正在请求 iPhone 恢复蓝牙连接…".into(),
+                    )));
+                    match ble::Pairing::begin_until(false, || {
+                        stopped()
+                            || active.ble_connected()
+                            || started.elapsed() >= Duration::from_secs(4)
+                    }) {
+                        Ok(host) => {
+                            if let Ok(status) = host.diagnostic() {
+                                trace.record(&status);
+                            }
+                            assist.0.set(Some((started, host)));
+                        }
+                        Err(_) => trace.record("solicitation unavailable or cancelled"),
+                    }
+                }
+                if stopped() {
+                    return Ok(());
+                }
+                let check = || {
+                    assist.update(|| stopped() || active.ble_connected(), &trace);
+                    stopped()
+                };
+                stage = "discover";
+                let online = active.ble_connected();
+                let fresh = recovery.fresh_discovery(reopened, online);
+                trace.record(&format!(
+                    "discover fresh={fresh} ble={online} retries={}",
+                    recovery.failures
+                ));
+                let result = active.listen(fresh, check, |event| {
                     if stopped() {
                         return;
                     }
-                    if matches!(event, Update::Ready(_)) {
+                    let ready = matches!(event, Update::Ready(_));
+                    if ready {
+                        assist.stop(&trace);
+                        trace.record("ready DS+NS");
+                        stage = "listen";
                         subscribed = true;
-                        retries = 0;
+                        recovery = Recovery::default();
                         preferred = Some(phone.id.clone());
                         if remembered.as_ref() != Some(&phone.id) {
                             if store("last-device.txt", &phone.id).is_err() {
@@ -238,6 +426,9 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                         }
                     }
                     post(Message::Rx(event));
+                    if ready {
+                        refresh(false);
+                    }
                 });
                 if !subscribed {
                     hint = "请让手机靠近电脑并允许共享通知";
@@ -249,7 +440,11 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
             }
             if let Err(e) = outcome {
                 let error = e.to_string();
+                if stage == "open" || stage == "discover" {
+                    refresh(attachment.is_none());
+                }
                 if error.contains("0x80000013") {
+                    assist.stop(&trace);
                     attachment = None;
                     hint = "正在重新建立蓝牙连接";
                 } else if error.contains("独占") {
@@ -257,7 +452,7 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                 } else if error.contains("拒绝") || error.contains("授权") {
                     hint = "请在 iPhone 上允许共享系统通知";
                 }
-                let online = || attachment.as_ref().is_some_and(|a| a.connected());
+                let online = || attachment.as_ref().is_some_and(|a| a.ble_connected());
                 let was_online = online();
                 if was_online {
                     let reason = if error.contains("独占")
@@ -269,17 +464,46 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                     } else {
                         "通知未就绪，正在重试"
                     };
-                    post(Message::Pending(reason.into(), error));
+                    post(Message::Pending(reason.into(), error.clone()));
                 } else {
-                    post(Message::Offline(hint.into(), error));
+                    post(Message::Offline(hint.into(), error.clone()));
                 }
-                wait(if quick { 2 } else { backoff(retries) }, || {
-                    stopped() || (!was_online && online())
+                // The phone can come back during a pending GATT request as
+                // well as during backoff. Retry with fresh handles in both cases.
+                let delay = if quick {
+                    2
+                } else if stage == "discover" && was_online && recovery.awaiting_ble {
+                    0
+                } else {
+                    backoff(recovery.failures)
+                };
+                let reason = if let Some(win) = e.downcast_ref::<windows::core::Error>() {
+                    format!("0x{:08X}", win.code().0)
+                } else if error.contains("暂不可达") {
+                    "unreachable".into()
+                } else if error.contains("未发现通知服务") {
+                    "service-missing".into()
+                } else if error.contains("超时") {
+                    "timeout".into()
+                } else if error.contains("拒绝") || error.contains("请允许") {
+                    "denied".into()
+                } else if error.contains("独占") {
+                    "sharing".into()
+                } else {
+                    "other".into()
+                };
+                trace.record(&format!(
+                    "retry stage={stage} ble={was_online} delay={delay}s reason={reason}"
+                ));
+                wait(delay, || {
+                    let connected = was_online || online();
+                    assist.update(|| connected || stopped(), &trace);
+                    stopped() || (!was_online && connected)
                 });
                 // First recovery after a working subscription always needs
                 // fresh handles, especially following GattServicesChanged.
                 if !quick && !subscribed {
-                    retries = retries.saturating_add(1);
+                    recovery.failed(Instant::now());
                 }
             }
         }
@@ -310,6 +534,56 @@ mod tests {
         assert_eq!(choose(&[p("a")], None), Some(&p("a")));
         assert_eq!(newly_paired(&[p("b")], &[p("a")]), Some(&p("b")));
         assert_eq!(newly_paired(&[p("a"), p("b")], &[]), None);
+    }
+    #[test]
+    fn known_device_bypasses_foreground_scan_until_explicit_pairing() {
+        assert!(needs_discovery(false, None));
+        assert!(needs_discovery(true, Some("a")));
+        let now = Instant::now();
+        assert!(picker_due(None, false, now));
+        for minute in 0..=480 {
+            let retry = now + Duration::from_secs(minute * 60);
+            assert!(!needs_discovery(false, Some("a")));
+            assert!(!picker_due(Some(now), false, retry));
+        }
+        // Failed ID lookups still let the user select another phone.
+        assert!(!picker_due(Some(now), true, now + Duration::from_secs(59)));
+        assert!(picker_due(Some(now), true, now + Duration::from_secs(60)));
+    }
+    #[test]
+    fn rebuild_requires_repeated_failures_and_cools_down() {
+        let mut r = Recovery::default();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        r.failed(start);
+        r.failed(at(10));
+        assert!(!r.rebuild_due(at(60)));
+        r.failed(at(20));
+        assert!(!r.rebuild_due(at(59)));
+        assert!(r.rebuild_due(at(60)));
+        r.reopened(at(60));
+        assert_eq!(r.failures, 3);
+        assert!(!r.rebuild_due(at(119)));
+        assert!(r.rebuild_due(at(120)));
+    }
+    #[test]
+    fn solicitation_only_while_offline_and_rate_limited() {
+        let mut r = Recovery::default();
+        let start = Instant::now();
+        assert!(!r.start_broadcast(start, true));
+        assert!(r.start_broadcast(start, false));
+        assert!(!r.start_broadcast(start + Duration::from_secs(24), false));
+        assert!(r.start_broadcast(start + Duration::from_secs(25), false));
+        assert!(!r.start_broadcast(start + Duration::from_secs(3600), true));
+    }
+    #[test]
+    fn return_forces_fresh_service_handles_even_on_cached_retry() {
+        let mut r = Recovery::default();
+        r.failed(Instant::now());
+        assert!(!r.fresh_discovery(false, false));
+        assert!(r.fresh_discovery(false, true));
+        assert!(!r.fresh_discovery(false, true));
+        assert!(r.fresh_discovery(true, true));
     }
     #[test]
     fn bounded_retry_and_cancellation() {
@@ -346,7 +620,7 @@ mod tests {
                     }
                 },
             )?;
-            assert!(ready.get() && attachment.matches(phone));
+            assert!(ready.get() && attachment.matches_id(&phone.id));
         }
         Ok(())
     }
