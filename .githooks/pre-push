@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+while read -r local_ref local_sha remote_ref remote_sha; do
+    case "$remote_ref" in
+        refs/heads/main) echo 'Push a topic branch and open a PR for main.' >&2; exit 1 ;;
+    esac
+    case "$local_sha" in 0000000000000000000000000000000000000000) continue ;; esac
+    case "$remote_ref" in
+        refs/tags/v*) python tools/check_docs.py --ref "$local_sha" --release "${remote_ref#refs/tags/}" ;;
+        refs/heads/*)
+            case "$remote_sha" in
+                0000000000000000000000000000000000000000) base=$(git merge-base origin/main "$local_sha") ;;
+                *) base=$remote_sha ;;
+            esac
+            python tools/check_docs.py --base "$base" --ref "$local_sha" ;;
+    esac
+done

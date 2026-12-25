@@ -44,6 +44,8 @@ cargo test --locked
 
 下载源码 ZIP 的用户可在解压后的项目目录中从 `cargo test --locked` 开始。想先体验界面？退出正式程序后运行 `.\dist\PulseBridge.exe --ui-test`，即可用模拟通知试用，无需配对。
 
+想了解连接原理或修改重连逻辑，请阅读[蓝牙连接技术实现与维护指南](modules/bluetooth.md)。其他模块及代码评审流程见[开发文档索引](INDEX.md)。
+
 ### 2. 首次配对
 
 1. 两端开启蓝牙，解锁 iPhone 并停留在 **设置 → 蓝牙**。
