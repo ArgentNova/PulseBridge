@@ -1,0 +1,6 @@
+---
+description: PulseBridge 项目开发、文档与独立评审
+alwaysApply: true
+---
+
+执行根目录 AGENTS.md 的规范。先读 docs/INDEX.md，完成改动后运行默认 Full 验收。无法运行独立评审则报告 NOT REVIEWED。

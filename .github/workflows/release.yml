@@ -17,18 +17,28 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check tag and package version
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
           $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
           if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $tag -cne "v$($package.version)") { throw 'Tag must match Cargo.toml' }
+          python tools/check_docs.py --ref HEAD --release $tag --confirm-published
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Offline workflow regression tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tools -p test_workflow.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Test and build
         shell: pwsh
         run: |
           cargo fmt --check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo clippy --locked --all-targets
+          cargo clippy --locked --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo test --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -49,3 +59,10 @@ jobs:
           $file = "docs/releases/$tag.md"
           $notes = if (Test-Path $file) { @('--notes-file', $file) } else { @('--generate-notes') }
           gh release create $tag --verify-tag --title "PulseBridge $tag" @notes PulseBridge-Windows-x64.zip SHA256SUMS.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $release = gh release view $tag --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
+          if ($release.tagName -cne $tag -or $release.isDraft -or $release.isPrerelease) { throw 'Unexpected release state' }
+          gh release download $tag -D published -p PulseBridge-Windows-x64.zip -p SHA256SUMS.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $download = (Get-FileHash published/PulseBridge-Windows-x64.zip -Algorithm SHA256).Hash
+          if ((Get-Content published/SHA256SUMS.txt -Raw).Trim() -ne "$download  PulseBridge-Windows-x64.zip" -or $download -ne (Get-FileHash PulseBridge-Windows-x64.zip).Hash) { throw 'Published asset mismatch' }
