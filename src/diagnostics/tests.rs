@@ -1,0 +1,328 @@
+use super::*;
+use report::{Format, Options};
+
+fn monitor() -> Monitor {
+    Monitor::start(null_mut(), true)
+}
+
+#[test]
+fn repeated_offline_is_not_a_fault_or_proof_of_automatic_recovery() {
+    let mut m = monitor();
+    m.signal(Kind::Ready);
+    for _ in 0..40 {
+        m.retry(false, "蓝牙已断开");
+    }
+    assert_eq!(m.stats.lost, 1);
+    assert_eq!(m.stats.retries, 40);
+    assert_eq!(m.checks()[0].1, Level::Unknown);
+    assert_eq!(m.store.events.len(), 4);
+    let t = Instant::now();
+    m.signal_at(Kind::Linked, t);
+    m.signal_at(Kind::Linked, t + Duration::from_secs(12));
+    m.signal_at(Kind::Ready, t + Duration::from_secs(15));
+    assert_eq!(m.stats.last_wait, Some(15000));
+    assert_eq!(m.checks()[0].1, Level::Watch);
+    assert_eq!(m.store.events.back().unwrap().kind, Kind::Restored);
+    for k in [Kind::Manual, Kind::Wake] {
+        m.signal(k);
+        m.signal(Kind::Ready);
+    }
+    assert_eq!((m.stats.restored, m.stats.manual, m.stats.wakes), (1, 1, 1));
+    assert_eq!(m.stats.count(), 0);
+}
+
+#[test]
+fn evidence_and_reminder_limits() {
+    let mut m = monitor();
+    let t = Instant::now();
+    for _ in 0..3 {
+        m.retry(true, "DS 订阅失败：拒绝");
+    }
+    assert_eq!(m.checks()[0].1, Level::Problem);
+    assert!(!m.alert_due(t));
+    m.signal(Kind::Ready);
+    assert_eq!(m.checks()[0].1, Level::Normal);
+    for _ in 0..3 {
+        m.retry(true, "属性响应超时");
+    }
+    assert_eq!(m.checks()[1].1, Level::Problem);
+    m.signal(Kind::Stopped);
+    assert_eq!(m.checks()[3].1, Level::Severe);
+    assert!(m.alert_due(t));
+    assert!(!m.alert_due(t + Duration::from_secs(3599)));
+    m.store.settings.quiet = true;
+    assert!(!m.alert_due(t + Duration::from_secs(3600)));
+}
+
+#[test]
+fn outcomes_and_bounded_percentile() {
+    let mut m = monitor();
+    assert_eq!(m.stats.p95(), None);
+    for outcome in [
+        Outcome::Silent,
+        Outcome::Blocked,
+        Outcome::Locked,
+        Outcome::Paused,
+        Outcome::System,
+        Outcome::Error,
+    ] {
+        m.data(outcome, 9999., 0., 0.);
+    }
+    assert_eq!(m.checks()[1].1, Level::Unknown);
+    for i in 1..=1024 {
+        m.data(Outcome::Popup, i as f64, 1., 2.);
+    }
+    assert_eq!(m.stats.p95(), Some(973.));
+    assert_eq!(m.stats.count(), 1030);
+    assert_eq!(m.store.series[0].shown, 1024);
+    assert_eq!(m.checks()[1].1, Level::Normal);
+    for _ in 0..60 {
+        m.data(Outcome::Silent, 1500., 0., 0.);
+    }
+    assert_eq!(m.checks()[1].1, Level::Watch);
+}
+
+#[test]
+fn growth_needs_sustained_samples() {
+    let mut m = monitor();
+    for i in 0..60 {
+        m.stats.sample(Usage {
+            private_mb: 10. + f64::from(i),
+            ..Default::default()
+        });
+    }
+    assert_eq!(m.checks()[2].1, Level::Watch);
+    m.signal(Kind::Wake);
+    assert!(m.stats.trend.is_empty() && !m.stats.growing);
+}
+
+#[test]
+fn retention_restart_reset_and_disable() {
+    let mut m = monitor();
+    let t = now();
+    for at in [t - DAY * 7, t - DAY, t - 1, t + 1] {
+        m.store.series.push_back(Bucket {
+            at,
+            ..Default::default()
+        });
+    }
+    m.store.prune(t);
+    assert_eq!(m.store.series.len(), 2);
+    m.store.settings.keep = Keep::Day;
+    m.store.prune(t);
+    assert_eq!(m.store.series.len(), 1);
+    m.data(Outcome::Silent, 10., 1., 1.);
+    assert_eq!(m.store.series.len(), 2);
+    m.store = serde_json::from_slice(&serde_json::to_vec(&m.store).unwrap()).unwrap();
+    m.data(Outcome::Popup, 20., 1., 1.);
+    assert_eq!(m.store.series.len(), 3);
+    m.store.settings.keep = Keep::Session;
+    let snap = m.store.snapshot();
+    assert!(snap.series.is_empty() && snap.events.is_empty() && !snap.running);
+    m.store.settings.off = true;
+    m.reset();
+    m.signal(Kind::Ready);
+    m.retry(false, "ignored");
+    m.data(Outcome::Popup, 1., 1., 1.);
+    assert!(m.store.events.is_empty() && m.store.series.is_empty() && m.stats.count() == 0);
+    assert!(m.report(Format::Ai, Options::default()).is_empty());
+}
+
+#[test]
+fn export_is_allowlisted_and_relative() {
+    let mut m = monitor();
+    m.retry(
+        true,
+        r"NS 订阅失败：PRIVATE_NAME C:\Users\PRIVATE_NAME AA:BB:CC:DD:EE:FF",
+    );
+    let stored = serde_json::to_string(&m.store).unwrap();
+    assert!(!stored.contains("PRIVATE_NAME"));
+    for f in [
+        Format::Summary,
+        Format::Markdown,
+        Format::Ai,
+        Format::Json,
+        Format::Bundle,
+    ] {
+        let text = m.report(
+            f,
+            Options {
+                timeline: true,
+                ..Default::default()
+            },
+        );
+        for token in [
+            "PRIVATE_NAME",
+            "AA:BB:CC",
+            "Users",
+            &m.store.events[0].at.to_string(),
+        ] {
+            assert!(!text.contains(token));
+        }
+        assert!(text.contains("通知源订阅失败"));
+    }
+    let doc: serde_json::Value =
+        serde_json::from_str(&m.report(Format::Bundle, Options::default())).unwrap();
+    assert_eq!(doc["schema"], 1);
+    assert_eq!(doc["version"], VERSION);
+    assert_eq!(doc["history"][0]["retries"], 1);
+    for k in ["events", "environment"] {
+        assert!(doc[k].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn full_week_size_and_cost() {
+    let mut m = monitor();
+    let t = now();
+    let start = Instant::now();
+    for i in 0..2016 {
+        m.store.event(Kind::Ready, Some(345));
+        m.store.series.push_back(Bucket {
+            at: t - i * 300,
+            count: 10,
+            sum_ms: 2034.,
+            shown: 8,
+            usage: Some(Usage {
+                cpu: Some(0.0123456789),
+                private_mb: 12.1234,
+                working_mb: 21.3456,
+                handles: 452,
+                threads: Some(14),
+                gdi: 34,
+                user: 33,
+                read_bytes: 1000000,
+                write_bytes: 2000000,
+            }),
+            ..Default::default()
+        });
+    }
+    m.store.prune(t);
+    assert_eq!(m.store.events.len(), 256);
+    let data = serde_json::to_vec(&m.store.snapshot()).unwrap();
+    let resident = size_of::<Monitor>()
+        + m.store.series.capacity() * size_of::<Bucket>()
+        + m.store.events.capacity() * size_of::<Event>();
+    println!(
+        "Synthetic week: {} bytes JSON, {resident} bytes core structures, {:?} fill + serialize",
+        data.len(),
+        start.elapsed()
+    );
+    assert!(data.len() < 2 * 1024 * 1024 && resident < 1024 * 1024);
+}
+
+// Only an invisible STATIC control and synthetic measurements. No app mutex,
+// BLE worker, settings I/O, clipboard, real window capture or focus changes.
+#[test]
+fn offscreen_pages_and_stale_batch() {
+    unsafe {
+        let _graphics = view::Graphics::start().unwrap();
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut app = App {
+            main: null_mut(),
+            popup: null_mut(),
+            mask: null_mut(),
+            tutorial: null_mut(),
+            scale: 1.,
+            ui: Visuals::new(false, true).unwrap(),
+            taskbar: 0,
+            control: Arc::new(Control::default()),
+            rx,
+            status: Status::Connected,
+            phone: String::new(),
+            active_id: String::new(),
+            hint: "通知已就绪".into(),
+            detail: String::new(),
+            phones: vec![],
+            pairing: false,
+            paused: false,
+            ui_test: true,
+            locked: false,
+            save_failed: false,
+            content: None,
+            apps: apps::Rules::load(true),
+            updates: updates::Updates::load(true),
+            monitor: monitor(),
+        };
+        tx.send((1, Message::Rebuild)).unwrap();
+        tx.send((0, Message::Rx(Update::Ready(String::new()))))
+            .unwrap();
+        app.messages();
+        assert_eq!(app.monitor.stats.rebuilt, 0);
+        assert_eq!(app.monitor.stats.ready, 1);
+        let h = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            1020,
+            650,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        assert!(!h.is_null());
+        let dc = CreateCompatibleDC(null_mut());
+        let mut pixels = null_mut();
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = 1020;
+        info.bmiHeader.biHeight = -650;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+        assert!(!bmp.is_null());
+        let old = SelectObject(dc, bmp);
+        let m = &mut app.monitor;
+        m.started -= Duration::from_secs(3600);
+        for i in 0..12 {
+            let v = Usage {
+                private_mb: 15. + f64::from(i % 4),
+                cpu: Some(0.02),
+                handles: 250,
+                working_mb: 25.,
+                ..Default::default()
+            };
+            m.stats.sample(v);
+            m.data(Outcome::Popup, 200. + f64::from(i % 3) * 65., 1., 1.);
+            let b = m.store.bucket();
+            b.usage = Some(v);
+            b.at -= 300 * (12 - i as u64);
+        }
+        m.signal(Kind::Lost);
+        m.signal(Kind::Linked);
+        m.signal(Kind::Ready);
+        for page in 0..=7 {
+            let w = &mut app.monitor.window;
+            w.page = page.min(6);
+            w.dark = page % 2 == 1;
+            if page == 7 {
+                w.page = 5;
+                app.monitor.window.preview = Some((
+                    Format::Ai,
+                    app.monitor.report(Format::Ai, Options::default()),
+                ));
+            }
+            paint::draw(&mut app, h, dc);
+            GdiFlush();
+            assert!(app.monitor.window.controls.len() >= 8);
+            for (r, _) in &app.monitor.window.controls {
+                assert!(r.left >= 0 && r.top >= 0 && r.bottom <= 650 && r.right <= 1020);
+            }
+            if let Some(dir) = std::env::var_os("PB_TEST_FRAMES") {
+                std::fs::write(
+                    std::path::PathBuf::from(dir).join(format!("page-{page}.bgra")),
+                    std::slice::from_raw_parts(pixels.cast::<u8>(), 1020 * 650 * 4),
+                )
+                .unwrap();
+            }
+        }
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
+        DestroyWindow(h);
+    }
+}

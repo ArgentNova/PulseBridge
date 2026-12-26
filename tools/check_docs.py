@@ -22,7 +22,7 @@ except ModuleNotFoundError:  # Python 3.10
     except ModuleNotFoundError:
         raise SystemExit('Python 3.10 requires tomli: python -m pip install tomli')
 
-MODULES = {'bluetooth', 'ancs', 'notifications', 'app-rules', 'updates', 'ui'}
+MODULES = {'bluetooth', 'ancs', 'notifications', 'app-rules', 'updates', 'ui', 'diagnostics'}
 PREFIX = 'docs/modules/'
 ROOT = Path(__file__).resolve().parents[1]
 _objects = ContextVar('git_objects', default=None)

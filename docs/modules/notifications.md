@@ -4,17 +4,17 @@ type: implementation
 status: current
 source_files: ["src/main.rs", "src/view/glass.rs"]
 related_files: ["src/apps.rs", "src/view.rs", "src/ancs.rs"]
-reviewed_version: 0.4.1-dev.1
-last_reviewed: 2026-12-25
-source_digest: 88ce9e0088d0b0d3c7e333661edd7a780bec0c6da21be172732278292d5f72f8
-review_note: 核对接收计数、显示条件、消失与展开。
+reviewed_version: 0.5.0-dev.1
+last_reviewed: 2026-12-26
+source_digest: 4c915e6adfce1e521e7f3d01eb1d04e28117af0775d2843a3eb18305e411ae70
+review_note: 核对静默分流、显示过滤和互斥结果计数，测试预览不计入
 ---
 
 # 通知生命周期
 
 ## 职责与入口
 
-[App::messages](../../src/main.rs) 在主线程排空消息。忽略旧批次；`Data` 先加接收计数和更新解析耗时。静默通知仅观察应用来源。其他通知交给 `display`。计数不能证明弹窗已显示。
+[App::messages](../../src/main.rs) 在主线程排空消息。忽略旧批次；`Data` 按静默标志分流，静默通知仅观察应用来源，其他通知交给 `try_display`。随后将互斥结果和三段计时送入[本地监控](diagnostics.md)。启用监控时每条 `Data` 计一次，包括被拦截的通知。测试预览通过 `display` 调用同一显示逻辑，丢弃结果。计数不能证明弹窗已显示。
 
 ## 流程与限制
 

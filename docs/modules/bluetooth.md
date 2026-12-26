@@ -4,10 +4,10 @@ type: implementation
 status: current
 source_files: ["src/ble.rs", "src/connection.rs", "src/probe.rs"]
 related_files: ["src/main.rs", "src/ancs.rs", "src/view/dashboard.rs"]
-reviewed_version: 0.4.1-dev.1
-last_reviewed: 2026-12-25
-source_digest: 8f9f504683f63e59b667b2bbd3d85355b57afb9322e5e869b4856e0d08a0252b
-review_note: 初次核对已知设备路径、退避、辅助广播与实测边界。
+reviewed_version: 0.5.0-dev.1
+last_reviewed: 2026-12-26
+source_digest: eebb16ec02f4c703e427620bb5d0c8c09ce35e161249fc4fffcfdb3c02943227
+review_note: 核对批次隔离和重建与重试信号，未更改连接、订阅和退避策略
 ---
 
 # PulseBridge 蓝牙连接技术实现与维护指南
@@ -59,12 +59,15 @@ review_note: 初次核对已知设备路径、退避、辅助广播与实测边�
 
 ## 2. 从程序入口找到负责连接的代码
 
-先打开 [`main.rs` 的 `main`](../../src/main.rs#L1039-L1119)，搜索 `connection::supervise`。正常启动时，主线程创建一个有界消息通道，把连接工作交给后台线程，自己继续处理窗口消息。
+先打开 [`main.rs` 的 `main`](../../src/main.rs#L1057-L1134)，搜索 `connection::supervise`。正常启动时，主线程创建一个有界消息通道，把连接工作交给后台线程，自己继续处理窗口消息。`ThreadExit` 在连接线程结束时通知本地监控。
 
 ```rust
 let (tx, rx) = mpsc::sync_channel(512);
 // 中间省略窗口和应用状态初始化
-thread::spawn(move || connection::supervise(hwnd, control, tx));
+thread::spawn(move || {
+    let _guard = diagnostics::ThreadExit(hwnd);
+    connection::supervise(hwnd, control, tx)
+});
 ```
 
 `tx` 用来发送，`rx` 用来接收。`move` 把闭包需要的值交给新线程。慢速蓝牙调用在后台等待，主窗口仍能响应操作。
@@ -88,7 +91,7 @@ flowchart LR
 
 | 文件 | 先读哪些符号 | 负责的决定 |
 |---|---|---|
-| [`src/main.rs`](../../src/main.rs#L273-L375) | `App::restart`、`App::messages`、`Status` | 用户要做什么，界面显示什么 |
+| [`src/main.rs`](../../src/main.rs#L283-L408) | `App::restart`、`App::messages`、`Status` | 用户要做什么，界面显示什么 |
 | [`src/view/dashboard.rs`](../../src/view/dashboard.rs#L733-L794) | `dashboard_action` | 手机行、配对与重连按钮怎样分发命令 |
 | [`src/connection.rs`](../../src/connection.rs#L217-L510) | `supervise`、`Control`、`Recovery`、`Assist` | 连谁、什么时候重试、何时重建、何时记录成功 |
 | [`src/ble.rs`](../../src/ble.rs#L547-L724) | `phones`、`Pairing`、`Attachment`、`Link`、`run_link` | 调用 Windows API、广播、发现、订阅和接收回调 |
@@ -103,7 +106,7 @@ flowchart LR
 
 | 入口 | 请求 | 效果 |
 |---|---|---|
-| 正常启动、菜单“重新连接”、[休眠唤醒](../../src/main.rs#L821-L823) | `Auto` | 使用当前优先设备；初始值来自本地记录 |
+| 正常启动、菜单“重新连接”、[休眠唤醒](../../src/main.rs#L821-L827) | `Auto` | 使用当前优先设备；初始值来自本地记录 |
 | 手机行或托盘选择具体手机 | `Choose(id)` | 立即改用指定 ID，成功订阅后再持久化 |
 | “配对新 iPhone” | `Pair` | 记录旧列表，打开配对向导，观察新增手机 |
 | 托盘退出 | `Quit` | 请求后台结束并退出窗口消息循环。关闭主窗口通常只隐藏到托盘 |
@@ -114,7 +117,7 @@ flowchart LR
 let stopped = || control.current() != generation;
 ```
 
-例如，正在连 A 时选择 B，旧任务检查到批次号变化就退出。旧回调即使晚到，界面也会在 [`App::messages`](../../src/main.rs#L292-L298) 中跳过旧批次。`PostMessageW(DATA)` 负责唤醒窗口，真正的数据在 Rust 通道里。
+例如，正在连 A 时选择 B，旧任务检查到批次号变化就退出。旧回调即使晚到，界面也会在 [`App::messages`](../../src/main.rs#L311-L317) 中跳过旧批次。`PostMessageW(DATA)` 负责唤醒窗口，真正的数据在 Rust 通道里。
 
 **边界**：普通自动重试沿用同一个批次号。它能隔离 A、B 两次用户选择，但不能区分同一批次内第 3 次和第 4 次重建。所以旧事件处理器仍要及时注销。
 
@@ -281,7 +284,7 @@ emit(Update::Ready(link.describe()));
 
 这里的 `?` 表示遇错就把错误交还调用者；DS 失败时不会继续宣布成功。`false` / `true` 用来告诉同一个回调封装该数据属于 DS 还是 NS。**先订阅 DS，再订阅 NS**，这样第一条事件到达后，请求详情所需的返回通道已经可用。CP 只需主动写入。
 
-注意最后判断里的 `&&`：只有会话不活跃**且**设备未连接时才在这里判为断开。两者短暂不一致时允许继续，随后监听循环再复核。`Ready` 触发设备 ID 保存、界面“通知已就绪”和重试计数归零。连接详情显示的 `CI` 是链路连接间隔，`MTU` 来自会话的 `MaxPduSize()`；两者都不能直接当作通知延迟。
+注意最后判断里的 `&&`：只有会话不活跃**且**设备未连接时才在这里判为断开。两者短暂不一致时允许继续，随后监听循环再复核。`Ready` 触发设备 ID 保存、界面“通知已就绪”和重试计数归零。运行监控与诊断 → 蓝牙连接 → 本机技术信息中的 `CI` 是链路连接间隔，`MTU` 来自会话的 `MaxPduSize()`；两者都不能直接当作通知延迟。
 
 <a id="notification"></a>
 
@@ -311,7 +314,7 @@ sequenceDiagram
 
 ### 7.1 有接收计数却没弹窗，先查哪里
 
-[`App::messages`](../../src/main.rs#L356-L368) 收到 `Update::Data` 后先计数、记录解析时间，再判断静默。普通通知还要经过 [`App::display`](../../src/main.rs#L247-L272) 的应用规则、弹窗开关、锁屏和 Windows 通知状态检查。计数增加而没弹窗时先检查这些条件。测试弹窗和 `--ui-test` 使用模拟数据，无法证明蓝牙链路有效。
+[`App::messages`](../../src/main.rs#L387-L402) 收到 `Update::Data` 后先判断静默。普通通知还要经过 [`App::try_display`](../../src/main.rs#L252-L282) 的应用规则、锁屏、弹窗开关和 Windows 通知状态检查。[运行监控](diagnostics.md)按结果计数并汇总耗时。计数增加而没弹窗时先检查这些条件。测试弹窗和 `--ui-test` 使用模拟数据，无法证明蓝牙链路有效。
 
 <a id="recovery"></a>
 
@@ -403,7 +406,7 @@ fn fresh_discovery(&mut self, reopened: bool, online: bool) -> bool {
 
 定期重建要求 `failures >= 3` **且**距离 `failed_since` 至少 60 秒，在下一轮复用检查时执行。成功重开后重新计时，仍保留失败次数和退避。它不是每分钟固定执行的定时器。`0x80000013` 等对象关闭情况还有独立的立即释放路径。
 
-> **界面状态对照**：[`Status::Offline`](../../src/main.rs#L88-L102) 是“未连接”，`Connecting` 是“连接中”，`Linked` 和 `Connected` 都显示“已连接”。区分后二者要看副标题。`Message::Pending` 会保留 `Linked` 并提示通知尚未就绪；`Update::Ready` 才切换到 `Connected`。
+> **界面状态对照**：[`Status::Offline`](../../src/main.rs#L91-L105) 是“未连接”，`Connecting` 是“连接中”，`Linked` 和 `Connected` 都显示“已连接”。区分后二者要看副标题。`Message::Retry` 按 BLE 在线标志进入 `Linked` 或 `Offline`；`Update::Ready` 才切换到 `Connected`。复用检查决定重建时另用 `try_send` 通知监控，不等待回执。
 
 <a id="lifetime"></a>
 
@@ -453,7 +456,7 @@ fn fresh_discovery(&mut self, reopened: bool, online: bool) -> bool {
 
 ### 10.1 如何记录和读取
 
-开发版按启动参数启用 [`Trace`](../../src/connection.rs#L158-L184)。若已经带参数运行，只需读取现有文件。主程序使用[单实例互斥量](../../src/main.rs#L933-L941)，再次双击通常只唤起原窗口，无法给已有进程补加启动参数。**正在做长期测试时不要为查看日志重启程序。**
+开发版按启动参数启用 [`Trace`](../../src/connection.rs#L158-L184)。若已经带参数运行，只需读取现有文件。主程序使用[单实例互斥量](../../src/main.rs#L951-L959)，再次双击通常只唤起原窗口，无法给已有进程补加启动参数。**正在做长期测试时不要为查看日志重启程序。**
 
 ```powershell
 # 仅在托盘中已退出旧实例、准备开始新一轮测试时运行
@@ -533,7 +536,7 @@ cargo clippy --locked --all-targets -- -D warnings
 | `.\dist\ancs-probe.exe connect --refresh` | 从已登记的 ANCS 服务出发，走探针的 `ble::listen`，请求刷新。与桌面端入口不同 |
 | `.\dist\ancs-probe.exe listen --seconds 60` | 在独立会话中等一条或多条真实新通知，输出计时 |
 | `cargo test --locked --bin PulseBridge hardware_resubscribe -- --ignored --nocapture` | 需已保存且在附近的手机；复用同一个 `Attachment`，按刷新、缓存、刷新顺序订阅三次 |
-| `python tools/reconnect_test.py` | [真机 UI 脚本](../../tools/reconnect_test.py#L101-L135)：两次启动、模拟唤醒消息、连续重连，并检查同一已存设备和就绪状态。模拟消息不能代替真实休眠 |
+| `python tools/reconnect_test.py` | [真机 UI 脚本](../../tools/reconnect_test.py)：两次启动、模拟唤醒消息、连续重连，通过诊断窗口的本机技术信息检查就绪状态，并比对已存设备。模拟消息不能代替真实休眠 |
 
 多台设备时注意 `--device N` 从 1 开始，`--direct` 用候选手机列表，其他连接命令用已登记服务列表，两个编号不保证对应。`devices` 会显示系统设备名称，公开输出前需脱敏。
 
