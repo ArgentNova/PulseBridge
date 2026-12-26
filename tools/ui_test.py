@@ -324,13 +324,15 @@ try:
         u.PostMessageW(main,0x111,cmd,0)
         deadline=time.monotonic()+4
         while time.monotonic()<deadline:
-            dlg=w.HWND(u.FindWindowW('PulseBridge.Diagnostics.1','PulseBridge · '+title))
+            dlg=w.HWND(u.FindWindowW('PulseBridge.Diagnostics.1',None))
             if dlg and u.IsWindowVisible(dlg):break
             time.sleep(.025)
         assert dlg and u.IsWindowVisible(dlg)
         assert u.GetWindowThreadProcessId(dlg,None)==u.GetWindowThreadProcessId(main,None)
         u.SendMessageW(main,0x111,cmd,0)
-        assert u.FindWindowW('PulseBridge.Diagnostics.1','PulseBridge · '+title)==dlg.value
+        assert u.FindWindowW('PulseBridge.Diagnostics.1',None)==dlg.value
+        caption=c.create_unicode_buffer(128)
+        assert u.GetWindowTextW(dlg,caption,len(caption)) and caption.value.startswith('PulseBridge · '+title+' · ')
         assert u.IsWindowEnabled(main)
         save(dlg,'target/'+img+'.png')
         for _ in range(3):u.SendMessageW(dlg,0x100,9,0)

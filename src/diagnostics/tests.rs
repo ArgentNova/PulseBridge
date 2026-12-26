@@ -1,5 +1,6 @@
+mod export;
 use super::*;
-use report::{Format, Options};
+use window::Action;
 
 fn monitor() -> Monitor {
     Monitor::start(null_mut(), true)
@@ -125,50 +126,7 @@ fn retention_restart_reset_and_disable() {
     m.retry(false, "ignored");
     m.data(Outcome::Popup, 1., 1., 1.);
     assert!(m.store.events.is_empty() && m.store.series.is_empty() && m.stats.count() == 0);
-    assert!(m.report(Format::Ai, Options::default()).is_empty());
-}
-
-#[test]
-fn export_is_allowlisted_and_relative() {
-    let mut m = monitor();
-    m.retry(
-        true,
-        r"NS 订阅失败：PRIVATE_NAME C:\Users\PRIVATE_NAME AA:BB:CC:DD:EE:FF",
-    );
-    let stored = serde_json::to_string(&m.store).unwrap();
-    assert!(!stored.contains("PRIVATE_NAME"));
-    for f in [
-        Format::Summary,
-        Format::Markdown,
-        Format::Ai,
-        Format::Json,
-        Format::Bundle,
-    ] {
-        let text = m.report(
-            f,
-            Options {
-                timeline: true,
-                ..Default::default()
-            },
-        );
-        for token in [
-            "PRIVATE_NAME",
-            "AA:BB:CC",
-            "Users",
-            &m.store.events[0].at.to_string(),
-        ] {
-            assert!(!text.contains(token));
-        }
-        assert!(text.contains("通知源订阅失败"));
-    }
-    let doc: serde_json::Value =
-        serde_json::from_str(&m.report(Format::Bundle, Options::default())).unwrap();
-    assert_eq!(doc["schema"], 1);
-    assert_eq!(doc["version"], VERSION);
-    assert_eq!(doc["history"][0]["retries"], 1);
-    for k in ["events", "environment"] {
-        assert!(doc[k].as_array().unwrap().is_empty());
-    }
+    assert!(m.report(now()).is_none());
 }
 
 #[test]
@@ -199,6 +157,9 @@ fn full_week_size_and_cost() {
     }
     m.store.prune(t);
     assert_eq!(m.store.events.len(), 256);
+    let doc = m.report(t + 1).unwrap().json();
+    assert_eq!(doc["history"].as_array().unwrap().len(), 2016);
+    assert_eq!(doc["events"].as_array().unwrap().len(), 256);
     let data = serde_json::to_vec(&m.store.snapshot()).unwrap();
     let resident = size_of::<Monitor>()
         + m.store.series.capacity() * size_of::<Bucket>()
@@ -277,38 +238,64 @@ fn offscreen_pages_and_stale_batch() {
         assert!(!bmp.is_null());
         let old = SelectObject(dc, bmp);
         let m = &mut app.monitor;
-        m.started -= Duration::from_secs(3600);
-        for i in 0..12 {
+        m.window.range = 1;
+        let times = [
+            120.6, 121.3, 119.8, 120.5, 122.4, 120.3, 121.7, 124.8, 121.2, 120.4,
+        ];
+        for (i, ms) in times.into_iter().enumerate() {
             let v = Usage {
-                private_mb: 15. + f64::from(i % 4),
+                private_mb: 15. + (i % 4) as f64,
                 cpu: Some(0.02),
                 handles: 250,
                 working_mb: 25.,
                 ..Default::default()
             };
             m.stats.sample(v);
-            m.data(Outcome::Popup, 200. + f64::from(i % 3) * 65., 1., 1.);
+            m.data(
+                if i < 7 {
+                    Outcome::Popup
+                } else {
+                    Outcome::System
+                },
+                ms,
+                0.1,
+                ms - 0.1,
+            );
             let b = m.store.bucket();
             b.usage = Some(v);
-            b.at -= 300 * (12 - i as u64);
+            b.at -= 300 * (10 - i as u64);
         }
         m.signal(Kind::Lost);
         m.signal(Kind::Linked);
         m.signal(Kind::Ready);
-        for page in 0..=7 {
+        for page in 0..6 {
             let w = &mut app.monitor.window;
-            w.page = page.min(6);
+            w.page = page;
             w.dark = page % 2 == 1;
-            if page == 7 {
-                w.page = 5;
-                app.monitor.window.preview = Some((
-                    Format::Ai,
-                    app.monitor.report(Format::Ai, Options::default()),
-                ));
-            }
             paint::draw(&mut app, h, dc);
             GdiFlush();
-            assert!(app.monitor.window.controls.len() >= 8);
+            if page == 2 {
+                // 779 logical pixels, 70% triggered, starting at x=200.
+                let color = |x| GetPixel(dc, x, 129);
+                assert_ne!(color(730), color(760));
+                assert_eq!(color(300), color(730));
+                assert_eq!(color(760), color(935));
+            }
+            let controls = &app.monitor.window.controls;
+            assert_eq!(
+                controls
+                    .iter()
+                    .filter(|(_, a)| *a == Action::Export)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                controls.iter().any(|(_, a)| *a == Action::Axis),
+                matches!(page, 2 | 3)
+            );
+            for (i, (_, a)) in controls.iter().take(6).enumerate() {
+                assert!(*a == Action::Page(i));
+            }
             for (r, _) in &app.monitor.window.controls {
                 assert!(r.left >= 0 && r.top >= 0 && r.bottom <= 650 && r.right <= 1020);
             }
@@ -320,6 +307,15 @@ fn offscreen_pages_and_stale_batch() {
                 .unwrap();
             }
         }
+        app.monitor.store.settings.off = true;
+        app.monitor.window.page = 2;
+        paint::draw(&mut app, h, dc);
+        assert!(!app
+            .monitor
+            .window
+            .controls
+            .iter()
+            .any(|(_, a)| *a == Action::Export));
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);

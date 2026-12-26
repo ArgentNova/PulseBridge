@@ -2,12 +2,12 @@
 module: diagnostics
 type: implementation
 status: current
-source_files: ["src/diagnostics.rs", "src/diagnostics/platform.rs", "src/diagnostics/report.rs", "src/diagnostics/window.rs", "src/diagnostics/paint.rs", "src/diagnostics/tests.rs"]
+source_files: ["src/diagnostics.rs", "src/diagnostics/platform.rs", "src/diagnostics/report.rs", "src/diagnostics/window.rs", "src/diagnostics/paint.rs", "src/diagnostics/paint/metrics.rs", "src/diagnostics/paint/chart.rs", "src/diagnostics/tests.rs", "src/diagnostics/tests/export.rs"]
 related_files: ["src/main.rs", "src/connection.rs", "src/apps.rs", "src/view.rs", "src/view/dashboard.rs", "src/updates.rs"]
 reviewed_version: 0.5.0-dev.1
 last_reviewed: 2026-12-26
-source_digest: fed193d32a89e21665d3fb9e9cc5443026a17bdff04ae2098ed975417f18ca17
-review_note: 核对短期聚合和清空语义、进程采样、离屏绘制、脱敏报告与阈值测试
+source_digest: 7023ad8beafaec286c3c0b96b473e0e63f34750798557bd3e7ddaee6b4cd070d
+review_note: 核对六页绘制、开关焦点、导出脱敏与到期边界
 ---
 
 # 运行监控与诊断
@@ -17,6 +17,12 @@ review_note: 核对短期聚合和清空语义、进程采样、离屏绘制、�
 连接详情卡片和托盘命令 8 打开同一个[诊断窗口](../../src/diagnostics/window.rs)。窗口只负责查看、调整监控偏好和主动导出，关闭不停止采集。`App` 持有 [Monitor](../../src/diagnostics.rs)。正常启动默认开启；`--ui-test` 用内存状态，无诊断文件读写或采样线程。没有开发者模式。原有 `--trace-connection` 独立，默认不开启。
 
 ## 流程与限制
+
+### 窗口
+
+[六页原生界面](../../src/diagnostics/paint.rs)以运行概览为入口。概览和通知处理共用接收、触发、未触发三项总数和比例条，未触发等于接收减触发。灰字只提示全屏、锁屏等常见情形，无法判断某一条被拦截的具体原因。概览按监控项、关键指标、本次状态分列，点击进入蓝牙连接、通知处理、系统资源或异常记录。蓝牙页隐藏零值重试和中断等计数。监控设置保留清空、关闭及缩短保留期的确认。
+
+通知和资源页把[本次指标](../../src/diagnostics/paint/metrics.rs)与[历史趋势](../../src/diagnostics/paint/chart.rs)分栏。趋势默认本次监控，可按保留设置切到近 24 小时和近 7 天；只切换图表，左侧数表仍为本次值。纵轴按有效数据自适应，允许切换至零基线，标注峰值和单位。相邻有效时段起点相隔至少 600 秒时断线，无数据时不画曲线。
 
 ### 可观察范围
 
@@ -44,8 +50,10 @@ review_note: 核对短期聚合和清空语义、进程采样、离屏绘制、�
 
 清空和关闭重置统计，使用代号隔离在途采样。仅本次模式与关闭时落盘只留偏好和空结构，切换进出仅本次模式清除时段和事件。关闭采集不影响配对和通知。保留期约束历史时段与事件；本次累计值在内存持续到重置或退出。写入失败需检查权限，不能假定删除成功。
 
-[报告](../../src/diagnostics/report.rs) 从数字、固定枚举和固定文案生成，时间使用距生成时的相对值。用户可选最近 64 条事件、系统版本与架构、显示器数及系统 DPI、已安装蓝牙适配器固定名称及纯数字驱动版本。驱动可能并非当前所用。诊断包是带时段数据的 JSON。预览冻结，确认后复制或后台新建文件，不覆盖现有文件。不会读取配置目录打包，不包含通知原文、来源、设备标识、路径、原始错误、调试日志。技术信息只在本机对话框中显示。无自动上传和模型调用。
+开启监控时各页右上角只有「导出近 7 日日志报告」。选择新文件名后，[导出器](../../src/diagnostics/report.rs)截取快照，在后台生成并新建一个 JSON 文件，重名失败，不覆盖。取消不生成文件。日志报告只含数字、固定枚举和固定文案，时间为距生成时的相对值。保留期内的分类事件和约五分钟时段全部纳入，最早记录不代表连续覆盖；未来时间和已到期数据排除。本次统计跨度达到保留上限时无法拆分，`session` 置空。历史只含接收、触发等时段聚合，不能反推每种拦截原因。
+
+不读取配置目录打包，不包含通知原文、来源、设备标识、路径、原始错误、调试日志、系统版本或硬件清单。无剪贴板操作、自动上传和模型调用。
 
 ## 验证与演进
 
-`0.5.0-dev.1` 引入 schema 1。`cargo test --locked --bin PulseBridge diagnostics:: -- --nocapture` 覆盖模拟恢复、过滤结果、保留与清空、报告脱敏、采样、离屏绘制及容量；不启动桌面程序或访问手机。性能目标、跨版本口径和真机缺口见[分析指南](../development/diagnostics.md)。[BLE-001](../troubleshooting/bluetooth.md) 仍需独立验证。
+`0.5.0-dev.1` 开发期间导出由 schema 1 改为 schema 2，本地存储仍为 v1。`cargo test --locked --bin PulseBridge diagnostics:: -- --nocapture` 覆盖模拟恢复、过滤结果、保留与清空、导出脱敏和重名保护、满周容量、采样、图表范围、六页离屏绘制及比例条分界。导出测试传入到期前后及恰好到期的时长，不依赖开机时间。性能目标、跨版本口径和真机缺口见[分析指南](../development/diagnostics.md)。[BLE-001](../troubleshooting/bluetooth.md) 仍需独立验证。

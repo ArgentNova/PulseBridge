@@ -265,6 +265,7 @@ impl App {
         }
         let h = self.monitor.window.hwnd;
         if !h.is_null() {
+            PostMessageW(h, window::REFRESH_TITLE, 0, 0);
             InvalidateRect(h, null(), 0);
         }
     }
