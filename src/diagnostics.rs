@@ -130,21 +130,6 @@ impl Kind {
             Growth => "资源持续增长",
         }
     }
-    fn advice(self) -> &'static str {
-        use Kind::*;
-        match self {
-            Denied => "检查 Windows 蓝牙权限和 iPhone 的共享系统通知授权。",
-            Busy => "检查是否有其他程序正在使用通知服务。",
-            Lost | Unavailable => "手机离开范围也会断开；返回后观察通知是否就绪。",
-            Unfinished => "强制关机也会留下标记，不能据此判定崩溃。",
-            Save => "检查本地设置目录的写入权限。",
-            Growth => "在相同负载下继续观察内存和句柄，暂不能判定泄漏。",
-            Stopped => "连接任务已停止，请保存报告并在方便时重新打开程序。",
-            Service | Ds | Ns | Retry => "检查距离和通知授权；若多次出现，请附上事件时间线。",
-            Timeout | Protocol => "检查连接质量，若持续出现请反馈脱敏报告。",
-            _ => "结合前后事件判断；就绪只表示两个通知通道均已订阅。",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -577,6 +562,9 @@ impl Monitor {
         }
     }
     fn checks(&self) -> [Check; 4] {
+        self.checks_at(now())
+    }
+    fn checks_at(&self, at: u64) -> [Check; 4] {
         use Level::*;
         let s = &self.stats;
         let pending = s.linked.map(|t| t.elapsed().as_secs()).unwrap_or(0);
@@ -584,7 +572,11 @@ impl Monitor {
             .store
             .events
             .iter()
-            .filter(|e| e.kind == Kind::Unfinished)
+            .filter(|e| {
+                e.kind == Kind::Unfinished
+                    && e.at <= at
+                    && at - e.at < self.store.settings.keep.seconds()
+            })
             .count();
         [
             Check(
@@ -662,7 +654,7 @@ impl Monitor {
                     format!("历史未正常结束 {unclean} 次，配置失败 {} 次", s.saves)
                 },
                 if s.stopped {
-                    Kind::Stopped.advice()
+                    "连接任务已停止，请保存报告并在方便时重新打开程序。"
                 } else {
                     "未正常结束可能由强制关机引起；留意是否反复发生。"
                 },
@@ -679,7 +671,7 @@ impl Monitor {
         let checks = self.checks();
         let n = checks.iter().filter(|c| c.1 >= Level::Watch).count();
         if n > 0 {
-            format!("有 {n} 项需要关注，查看诊断建议")
+            format!("有 {n} 项需要关注，查看运行概览")
         } else {
             format!(
                 "{} · 本次接收 {} 条",

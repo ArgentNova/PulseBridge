@@ -86,7 +86,7 @@ Notifications travel over the local Bluetooth link. PulseBridge keeps no message
 
 iOS decides what it shares. PulseBridge requests up to 192 UTF-8 bytes for the title and 1024 for the body. Expanding cannot reveal hidden content. The time in **连接详情 → 运行监控与诊断** measures processing after Windows receives the event, excluding iOS delivery and screen rendering.
 
-The development build keeps local performance statistics and categorized events for up to seven days by default. **监控设置** lets you choose 24 hours or session only, clear records or disable monitoring. Reports exclude message content, app sources and device identifiers. Preview a report before copying or saving it. Nothing is automatically uploaded for diagnostics.
+The development build keeps local performance statistics and categorized events for up to seven days by default. **监控设置** lets you choose 24 hours or session only, clear records or disable monitoring. Use **导出近 7 日日志报告** to save the available data as a JSON file. Review it before sharing. Reports exclude message content, app sources and device identifiers. Nothing is automatically uploaded for diagnostics.
 
 ## Troubleshooting
 

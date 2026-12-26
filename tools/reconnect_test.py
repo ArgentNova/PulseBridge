@@ -30,49 +30,17 @@ def details(main):
     user.PostMessageW(main, 0x111, 8, 0)
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
-        panel = w.HWND(user.FindWindowW('PulseBridge.Diagnostics.1', 'PulseBridge · 运行监控与诊断'))
+        panel = w.HWND(user.FindWindowW('PulseBridge.Diagnostics.1', None))
         if panel and user.IsWindowVisible(panel):
             break
         time.sleep(.025)
     else:
         raise AssertionError('Details did not open')
     assert user.GetWindowThreadProcessId(panel, None) == user.GetWindowThreadProcessId(main, None)
-    rect = w.RECT()
-    assert user.GetClientRect(panel, c.byref(rect))
-    scale = min(user.GetDpiForWindow(panel)/96, rect.right/820, rect.bottom/526)
-    def click(x, y, modal=False):
-        user.UpdateWindow(panel)
-        point = round(x*scale) + (round(y*scale) << 16)
-        user.SendMessageW(panel, 0x201, 1, point)
-        (user.PostMessageW if modal else user.SendMessageW)(panel, 0x202, 0, point)
-
-    click(70, 92)  # Bluetooth page
-    click(rect.right/scale-100, 88, modal=True)
-    deadline = time.monotonic() + 4
-    while time.monotonic() < deadline:
-        dlg = w.HWND(user.FindWindowW('#32770', '蓝牙技术信息 · 仅供本机查看'))
-        if dlg and user.GetWindow(dlg, 4) == panel.value:
-            break
-        time.sleep(.025)
-    else:
-        raise AssertionError('Technical information did not open')
-    text = []
-
-    @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
-    def child(handle, _):
-        data = c.create_unicode_buffer(2048)
-        user.SendMessageW(w.HWND(handle), 13, len(data), data)
-        text.append(data.value)
-        return 1
-
-    user.EnumChildWindows(dlg, child, 0)
-    user.PostMessageW(dlg, 0x10, 0, 0)
-    deadline = time.monotonic() + 2
-    while user.IsWindowVisible(dlg) and time.monotonic() < deadline:
-        time.sleep(.01)
-    assert not user.IsWindowVisible(dlg)
+    title = c.create_unicode_buffer(128)
+    assert user.GetWindowTextW(panel, title, len(title))
     user.SendMessageW(panel, 0x10, 0, 0)
-    return next((s for s in text if s.startswith('已连接')), '')
+    return title.value.rsplit(' · ', 1)[-1]
 
 
 def indicator(main):
@@ -106,15 +74,14 @@ def verify(main, label, started):
         raise AssertionError(f'{label}: connected indicator not observed')
     elapsed = time.monotonic() - started
     first = details(main)
-    assert first.startswith('已连接'), label
-    assert '正在启用通知' in first or '通知已就绪' in first, label
-    pending = '正在启用通知' in first
+    assert first in ('正在启用通知', '通知已就绪'), label
+    pending = first == '正在启用通知'
     state = first
     while '通知已就绪' not in state and time.monotonic()-started < 40:
         time.sleep(.25)
         state = details(main)
-        assert state.startswith('已连接'), f'{label}: lost connected state during setup'
-    assert '通知已就绪' in state and 'MTU' in state and 'CI ' in state
+        assert state in ('正在启用通知', '通知已就绪'), f'{label}: lost connected state during setup'
+    assert state == '通知已就绪'
     assert setting.read_bytes() == remembered
     print(f'PASS: {label}, rendered connected at {elapsed:.3f}s, shown before subscription={pending}, same saved phone, DS+NS ready')
     return pending

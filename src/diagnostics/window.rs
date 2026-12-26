@@ -1,7 +1,7 @@
 use super::*;
-use report::{Format, Options};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 pub(super) const EXPORTED: u32 = WM_APP + 9;
+pub(super) const REFRESH_TITLE: u32 = WM_APP + 10;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
     Page(usize),
@@ -15,16 +15,8 @@ pub(super) enum Action {
     Retention,
     Appearance,
     Clear,
-    Timeline,
-    System,
-    Adapter,
-    Displays,
-    Preview(Format),
-    Back,
-    Send,
-    Up,
-    Down,
-    Technical,
+    Export,
+    Axis,
 }
 #[derive(Default)]
 pub(super) struct Window {
@@ -37,10 +29,7 @@ pub(super) struct Window {
     pub controls: Vec<(RECT, Action)>,
     pub focus: Option<usize>,
     pub pressed: Option<Action>,
-    pub options: Options,
-    pub preview: Option<(Format, String)>,
-    pub scroll: usize,
-    pub max_scroll: usize,
+    pub zero: bool,
     pub dark: bool,
 }
 impl Window {
@@ -54,11 +43,27 @@ impl Window {
     fn navigate(&mut self, page: usize) {
         self.page = page;
         self.focus = None;
-        self.preview = None;
-        self.scroll = 0;
         self.offset = 0;
         self.selected = 0;
         self.controls.clear();
+    }
+}
+pub(super) fn state(app: &App) -> &'static str {
+    if app.monitor.stats.stopped {
+        "连接线程已停止"
+    } else {
+        match app.status {
+            Status::Connected => "通知已就绪",
+            Status::Linked => "正在启用通知",
+            _ => "通知尚未就绪",
+        }
+    }
+}
+unsafe fn refresh_title(h: HWND) {
+    let status = APP.with(|c| c.try_borrow().ok()?.as_ref().map(state));
+    if let Some(status) = status {
+        let title = wide(&format!("PulseBridge · 运行监控与诊断 · {status}"));
+        SetWindowTextW(h, title.as_ptr());
     }
 }
 pub unsafe fn open() {
@@ -111,6 +116,7 @@ pub unsafe fn open() {
         });
         update_theme(hwnd);
     }
+    refresh_title(hwnd);
     ShowWindow(
         hwnd,
         if IsIconic(hwnd) != 0 {
@@ -166,29 +172,9 @@ unsafe fn perform(hwnd: HWND, cmd: Action) {
     {
         return;
     }
-    if cmd == Technical {
-        let info = APP.with(|c| {
-            c.borrow()
-                .as_ref()
-                .map(|a| format!("{}\n{}\n{}", a.status.label(), a.hint, a.detail))
-                .unwrap_or_default()
-        });
-        MessageBoxW(
-            hwnd,
-            wide(&info).as_ptr(),
-            wide("蓝牙技术信息 · 仅供本机查看").as_ptr(),
-            MB_OK,
-        );
-        return;
-    }
-    if cmd == Send {
-        let preview = APP.with(|c| {
-            c.borrow()
-                .as_ref()
-                .and_then(|a| a.monitor.window.preview.clone())
-        });
-        if let Some((fmt, text)) = preview {
-            report::deliver(hwnd, fmt, text);
+    if cmd == Export {
+        if !old.off {
+            report::export(hwnd);
         }
         return;
     }
@@ -219,22 +205,14 @@ unsafe fn perform(hwnd: HWND, cmd: Action) {
                     }
             }
             Metric => w.metric = (w.metric + 1) % 5,
-            Back => w.navigate(5),
-            Up => w.scroll = w.scroll.saturating_sub(8),
-            Down => w.scroll = (w.scroll + 8).min(w.max_scroll),
-            Timeline => w.options.timeline ^= true,
-            System => w.options.system ^= true,
-            Adapter => w.options.adapter ^= true,
-            Displays => w.options.displays ^= true,
-            Preview(fmt) => {
-                let options = w.options;
-                w.navigate(5);
-                m.window.preview = Some((fmt, m.report(fmt, options)));
-            }
+            Axis => w.zero ^= true,
             Toggle | Clear | Quiet | Retention | Appearance => {
                 let s = &mut m.store.settings;
                 match cmd {
-                    Toggle => s.off ^= true,
+                    Toggle => {
+                        s.off ^= true;
+                        w.focus = None;
+                    }
                     Quiet => s.quiet ^= true,
                     Retention => {
                         s.keep = match s.keep {
@@ -271,7 +249,7 @@ unsafe fn perform(hwnd: HWND, cmd: Action) {
                     }
                 }
             }
-            Technical | Send => {}
+            Export => {}
         }
         InvalidateRect(a.main, null(), 0);
     });
@@ -304,13 +282,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             DestroyWindow(h);
             return 0;
         }
+        REFRESH_TITLE => {
+            refresh_title(h);
+            return 0;
+        }
         EXPORTED => {
             let s = if w == 1 {
-                "已保存预览内容。"
+                "已保存日志报告。"
             } else {
                 "保存失败，请选择可写目录和未使用的文件名。"
             };
-            MessageBoxW(h, wide(s).as_ptr(), wide("诊断报告").as_ptr(), MB_OK);
+            MessageBoxW(h, wide(s).as_ptr(), wide("日志报告").as_ptr(), MB_OK);
             return 0;
         }
         WM_PAINT | WM_PRINTCLIENT => {
@@ -357,13 +339,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     cmd = ui.hit(l);
                 }
             }
-            WM_MOUSEWHEEL if ui.preview.is_some() => {
-                if (w >> 16) as i16 > 0 {
-                    ui.scroll = ui.scroll.saturating_sub(3);
-                } else {
-                    ui.scroll = (ui.scroll + 3).min(ui.max_scroll);
-                }
-            }
             WM_MOUSEWHEEL if ui.page == 4 => {
                 cmd = Some(if (w >> 16) as i16 > 0 {
                     Action::Newer
@@ -372,11 +347,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 });
             }
             WM_KEYDOWN if w == 27 => {
-                if ui.preview.is_some() {
-                    cmd = Some(Action::Back);
-                } else {
-                    PostMessageW(h, WM_CLOSE, 0, 0);
-                }
+                PostMessageW(h, WM_CLOSE, 0, 0);
             }
             WM_KEYDOWN if w == 9 && !ui.controls.is_empty() => {
                 let n = ui.controls.len();
@@ -388,9 +359,6 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             }
             WM_KEYDOWN if matches!(w, 13 | 32) && l & (1 << 30) == 0 => {
                 cmd = ui.focus.and_then(|i| ui.controls.get(i).map(|v| v.1))
-            }
-            WM_KEYDOWN if matches!(w, 33 | 34) && ui.preview.is_some() => {
-                cmd = Some(if w == 33 { Action::Up } else { Action::Down })
             }
             _ => return false,
         }

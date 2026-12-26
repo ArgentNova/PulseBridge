@@ -284,7 +284,7 @@ emit(Update::Ready(link.describe()));
 
 这里的 `?` 表示遇错就把错误交还调用者；DS 失败时不会继续宣布成功。`false` / `true` 用来告诉同一个回调封装该数据属于 DS 还是 NS。**先订阅 DS，再订阅 NS**，这样第一条事件到达后，请求详情所需的返回通道已经可用。CP 只需主动写入。
 
-注意最后判断里的 `&&`：只有会话不活跃**且**设备未连接时才在这里判为断开。两者短暂不一致时允许继续，随后监听循环再复核。`Ready` 触发设备 ID 保存、界面“通知已就绪”和重试计数归零。运行监控与诊断 → 蓝牙连接 → 本机技术信息中的 `CI` 是链路连接间隔，`MTU` 来自会话的 `MaxPduSize()`；两者都不能直接当作通知延迟。
+注意最后判断里的 `&&`：只有会话不活跃**且**设备未连接时才在这里判为断开。两者短暂不一致时允许继续，随后监听循环再复核。`Ready` 触发设备 ID 保存、界面“通知已就绪”和重试计数归零。诊断窗口标题区分正在启用通知和通知已就绪。蓝牙页展示从接通到就绪的等待时间；底层 `CI` 是链路连接间隔，`MTU` 来自会话的 `MaxPduSize()`，均不作为通知延迟展示。
 
 <a id="notification"></a>
 
@@ -536,7 +536,7 @@ cargo clippy --locked --all-targets -- -D warnings
 | `.\dist\ancs-probe.exe connect --refresh` | 从已登记的 ANCS 服务出发，走探针的 `ble::listen`，请求刷新。与桌面端入口不同 |
 | `.\dist\ancs-probe.exe listen --seconds 60` | 在独立会话中等一条或多条真实新通知，输出计时 |
 | `cargo test --locked --bin PulseBridge hardware_resubscribe -- --ignored --nocapture` | 需已保存且在附近的手机；复用同一个 `Attachment`，按刷新、缓存、刷新顺序订阅三次 |
-| `python tools/reconnect_test.py` | [真机 UI 脚本](../../tools/reconnect_test.py)：两次启动、模拟唤醒消息、连续重连，通过诊断窗口的本机技术信息检查就绪状态，并比对已存设备。模拟消息不能代替真实休眠 |
+| `python tools/reconnect_test.py` | [真机 UI 脚本](../../tools/reconnect_test.py)：两次启动、模拟唤醒消息、连续重连，检查主窗口连接指示和诊断窗口标题的就绪状态，并比对已存设备。已移除 CI、MTU 文案检查。模拟消息不能代替真实休眠 |
 
 多台设备时注意 `--device N` 从 1 开始，`--direct` 用候选手机列表，其他连接命令用已登记服务列表，两个编号不保证对应。`devices` 会显示系统设备名称，公开输出前需脱敏。
 
