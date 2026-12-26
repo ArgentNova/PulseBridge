@@ -357,6 +357,7 @@ pub unsafe fn edit(hwnd: HWND, index: usize, action: isize) {
         }
         if !a.ui_test && connection::store(SETTINGS_FILE, &a.apps.serialize()).is_err() {
             a.save_failed = true;
+            a.monitor.signal(Kind::Save);
         }
         InvalidateRect(hwnd, null(), 0);
     });

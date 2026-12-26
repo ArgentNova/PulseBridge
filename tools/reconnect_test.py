@@ -12,6 +12,7 @@ import time
 user = c.windll.user32
 user.SetProcessDPIAware()
 user.FindWindowW.restype = w.HWND
+user.GetWindow.restype = w.HWND
 user.GetDC.restype = w.HDC
 gdi = c.windll.gdi32
 gdi.CreateCompatibleDC.restype = w.HDC
@@ -29,12 +30,32 @@ def details(main):
     user.PostMessageW(main, 0x111, 8, 0)
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
-        dlg = w.HWND(user.FindWindowW('#32770', 'PulseBridge · 连接详情'))
-        if dlg and user.IsWindowVisible(dlg):
+        panel = w.HWND(user.FindWindowW('PulseBridge.Diagnostics.1', 'PulseBridge · 运行监控与诊断'))
+        if panel and user.IsWindowVisible(panel):
             break
         time.sleep(.025)
     else:
         raise AssertionError('Details did not open')
+    assert user.GetWindowThreadProcessId(panel, None) == user.GetWindowThreadProcessId(main, None)
+    rect = w.RECT()
+    assert user.GetClientRect(panel, c.byref(rect))
+    scale = min(user.GetDpiForWindow(panel)/96, rect.right/820, rect.bottom/526)
+    def click(x, y, modal=False):
+        user.UpdateWindow(panel)
+        point = round(x*scale) + (round(y*scale) << 16)
+        user.SendMessageW(panel, 0x201, 1, point)
+        (user.PostMessageW if modal else user.SendMessageW)(panel, 0x202, 0, point)
+
+    click(70, 92)  # Bluetooth page
+    click(rect.right/scale-100, 88, modal=True)
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        dlg = w.HWND(user.FindWindowW('#32770', '蓝牙技术信息 · 仅供本机查看'))
+        if dlg and user.GetWindow(dlg, 4) == panel.value:
+            break
+        time.sleep(.025)
+    else:
+        raise AssertionError('Technical information did not open')
     text = []
 
     @c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
@@ -50,7 +71,8 @@ def details(main):
     while user.IsWindowVisible(dlg) and time.monotonic() < deadline:
         time.sleep(.01)
     assert not user.IsWindowVisible(dlg)
-    return next((s for s in text if '本次接收' in s), '')
+    user.SendMessageW(panel, 0x10, 0, 0)
+    return next((s for s in text if s.startswith('已连接')), '')
 
 
 def indicator(main):

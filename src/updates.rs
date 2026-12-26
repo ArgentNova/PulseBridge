@@ -276,6 +276,7 @@ impl App {
         let notify = self.updates.finish(self.ui_test);
         self.tray(NIM_MODIFY);
         if notify && !self.locked && !self.ui_test {
+            self.monitor.balloon = false;
             let mut n: NOTIFYICONDATAW = zeroed();
             n.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
             n.hWnd = self.main;

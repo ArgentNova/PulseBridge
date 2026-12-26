@@ -320,26 +320,22 @@ try:
         print('PASS: More menu contains the pairing command shown in tutorial')
     finally:
         u.SendMessageW(main,0x1f,0,0) # WM_CANCELMODE
-    for cmd,title,img in [(8,'连接详情','details')]:
+    for cmd,title,img in [(8,'运行监控与诊断','details')]:
         u.PostMessageW(main,0x111,cmd,0)
         deadline=time.monotonic()+4
         while time.monotonic()<deadline:
-            dlg=w.HWND(u.FindWindowW('#32770','PulseBridge · '+title))
+            dlg=w.HWND(u.FindWindowW('PulseBridge.Diagnostics.1','PulseBridge · '+title))
             if dlg and u.IsWindowVisible(dlg):break
             time.sleep(.025)
         assert dlg and u.IsWindowVisible(dlg)
-        text=[]
-        @c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
-        def child(h,lp):
-            data=c.create_unicode_buffer(4096)
-            u.SendMessageW(w.HWND(h),13,4096,data)
-            text.append(data.value)
-            return 1
-        u.EnumChildWindows(dlg,child,0)
-        assert '本次接收' in ''.join(text)
-        time.sleep(.65)  # let DWM finish drawing the child text control
+        assert u.GetWindowThreadProcessId(dlg,None)==u.GetWindowThreadProcessId(main,None)
+        u.SendMessageW(main,0x111,cmd,0)
+        assert u.FindWindowW('PulseBridge.Diagnostics.1','PulseBridge · '+title)==dlg.value
+        assert u.IsWindowEnabled(main)
         save(dlg,'target/'+img+'.png')
-        # A bare IDOK without the button HWND can be ignored by MessageBoxW.
+        for _ in range(3):u.SendMessageW(dlg,0x100,9,0)
+        u.SendMessageW(dlg,0x100,13,0)
+        save(dlg,'target/diagnostics-notifications.png')
         assert u.PostMessageW(dlg,0x10,0,0)
         deadline=time.monotonic()+3
         while (u.IsWindow(dlg) or not u.IsWindowEnabled(main)) and time.monotonic()<deadline:

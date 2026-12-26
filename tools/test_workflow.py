@@ -70,10 +70,15 @@ class Workflow(unittest.TestCase):
         with self.src.open('a', encoding='utf8') as f:
             f.write('\n// example\n')
 
+    def stamp_connection(self, note):
+        tree = Tree(snapshot())
+        for module in ('bluetooth', 'diagnostics'):
+            stamp(tree, module, note)
+
     def test_staged_isolated_and_new_files(self):
         self.change()
         git('add', str(self.src))
-        stamp(Tree(snapshot()), 'bluetooth', 'Only a comment was changed.')
+        self.stamp_connection('Only a comment was changed.')
         audit(Tree(snapshot()), self.base)
         with self.assertRaisesRegex(ValueError, 'stale digest'):
             audit(Tree(snapshot(True)), self.base)
@@ -182,7 +187,7 @@ class Workflow(unittest.TestCase):
             stamp(Tree(snapshot()), 'bluetooth', note[:2] + gap + note[2:])
             with self.assertRaisesRegex(ValueError, 'review_note'):
                 audit(Tree(snapshot()), self.base)
-        stamp(Tree(snapshot()), 'bluetooth', 'Only a comment changed; timing remains identical.')
+        self.stamp_connection('Only a comment changed; timing remains identical.')
         audit(Tree(snapshot()), self.base)
 
     def test_deletion_and_duplicate(self):
@@ -251,10 +256,10 @@ class Workflow(unittest.TestCase):
         initial_note = parse(self.doc.read_text('utf8'))[0]['review_note']
         self.change()
         stale = commit(root)
-        stamp(Tree(snapshot()), 'bluetooth', 'Only comments changed; no retry changes.')
+        self.stamp_connection('Only comments changed; no retry changes.')
         first = commit(root)
         self.change()
-        stamp(Tree(snapshot()), 'bluetooth', initial_note)
+        self.stamp_connection(initial_note)
         second = commit(first)
         git('--git-dir=' + remote, 'fetch', '-q', str(Path.cwd()), first + ':refs/heads/topic')
         before = git('--git-dir=' + remote, 'show-ref')
@@ -273,7 +278,8 @@ class Workflow(unittest.TestCase):
         record = Path('docs/reviews/v1.0.0.json')
         record.parent.mkdir(exist_ok=True)
         # Use the first revision with its valid note relative to the stable baseline.
-        git('restore', '--source', first, '--staged', '--worktree', str(self.src), str(self.doc))
+        git('restore', '--source', first, '--staged', '--worktree', str(self.src), str(self.doc),
+            PREFIX + 'diagnostics.md')
         record.write_text(json.dumps(release_record(Tree(snapshot()))))
         candidate = commit(first)
         git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',

@@ -63,7 +63,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup-hooks.ps1 -Enabl
 
 自动评审在仓库外的新临时目录启动，仅复制候选快照中的 Reviewer 定义，拒绝含有上级项目配置或指令的路径。脚本核对定义摘要、CLI 返回的系统提示和权限，结束时释放该临时目录的文件监视。修改 Reviewer 定义需人工检查后同步 `tools/review.py` 的 `AGENT_SHA256`（UTF-8、换行统一为 LF、去除首尾空白）。前提是信任本机 OpenCode 服务、全局指令、插件和模型配置；CLI 仍会提供自身的系统信息。工作区指令文件若在差异中，仅作为待审补丁发送。
 
-OpenCode 手动子会话：`/review`、`/review-module bluetooth`、`/review-docs`、`/review-release`。这些命令在当前项目启动，会继承项目指令，不生成提交凭据。模块和文档命令均附上六模块源码与文档，由 Reviewer 根据参数聚焦检查。若客户端截断材料，按 INCOMPLETE 处理。发布范围见[发布清单](release.md)。
+OpenCode 手动子会话：`/review`、`/review-module bluetooth`、`/review-docs`、`/review-release`。这些命令在当前项目启动，会继承项目指令，不生成提交凭据。模块和文档命令均附上全部模块源码与文档，由 Reviewer 根据参数聚焦检查。若客户端截断材料，按 INCOMPLETE 处理。发布范围见[发布清单](release.md)。另有只分析主动提供的脱敏报告的 [`/diagnose`](diagnostics.md)，不参与评审。
 
 运行 `python -m unittest discover -s tools -p test_workflow.py` 可离线回归。Windows 端到端用例在临时仓库调用真实 PowerShell Full、Release 入口和 Git 钩子，以替身模拟 Cargo、模型和内层测试，覆盖特殊索引、同一时间戳下的等长修改、空差异、失败、否决、缓存、PR 范围、发布基线和模块审核记录。测试在临时仓库内构造并移除模拟版本记录，不依赖真实版本是否已发布。真实 Rust 测试和独立评审由外层 Full 执行。Windows CI 分别用 Python 3.10 加 `tomli` 和 Python 3.13 的标准库跑工作流测试；CI 安装工具链和依赖需要联网。
 

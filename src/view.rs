@@ -106,7 +106,7 @@ pub unsafe fn round_window(hwnd: HWND) {
     );
 }
 
-struct Canvas(*mut gd::GpGraphics);
+pub(crate) struct Canvas(*mut gd::GpGraphics);
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe {
@@ -115,7 +115,7 @@ impl Drop for Canvas {
     }
 }
 impl Canvas {
-    unsafe fn new(dc: HDC, scale: f32) -> Self {
+    pub(crate) unsafe fn new(dc: HDC, scale: f32) -> Self {
         let mut g = null_mut();
         gd::GdipCreateFromHDC(dc, &mut g);
         gd::GdipSetSmoothingMode(g, gd::SmoothingModeAntiAlias8x8);
@@ -123,7 +123,7 @@ impl Canvas {
         gd::GdipScaleWorldTransform(g, scale, scale, gd::MatrixOrderAppend);
         Self(g)
     }
-    unsafe fn panel(&self, [x, y, w, h]: [f32; 4], r: f32, c: u32, opacity: f32) {
+    pub(crate) unsafe fn panel(&self, [x, y, w, h]: [f32; 4], r: f32, c: u32, opacity: f32) {
         let mut path = null_mut();
         let mut brush = null_mut();
         let d = 2. * r;
@@ -142,10 +142,10 @@ impl Canvas {
         gd::GdipDeleteBrush(brush.cast());
         gd::GdipDeletePath(path);
     }
-    unsafe fn dot(&self, x: f32, y: f32, r: f32, c: u32, alpha: f32) {
+    pub(crate) unsafe fn dot(&self, x: f32, y: f32, r: f32, c: u32, alpha: f32) {
         self.panel([x - r, y - r, 2. * r, 2. * r], r, c, alpha);
     }
-    unsafe fn line(&self, points: &[(f32, f32)], width: f32, c: u32) {
+    pub(crate) unsafe fn line(&self, points: &[(f32, f32)], width: f32, c: u32) {
         let mut pen = null_mut();
         gd::GdipCreatePen1(c | 0xff000000, width, gd::UnitPixel, &mut pen);
         gd::GdipSetPenLineCap197819(pen, gd::LineCapRound, gd::LineCapRound, gd::DashCapRound);

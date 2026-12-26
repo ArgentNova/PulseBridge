@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 mod apps;
 mod connection;
+mod diagnostics;
+use diagnostics::{Kind, Monitor, Outcome};
 mod updates;
 mod view;
 use connection::{Control, Request};
@@ -77,7 +79,8 @@ enum Message {
     Connecting(String),
     Bluetooth(Phone),
     Target(Phone),
-    Pending(String, String),
+    Retry(bool, String, String),
+    Rebuild,
     Devices(Vec<Phone>),
     Rx(Update),
     Wizard,
@@ -124,8 +127,7 @@ struct App {
     content: Option<Preview>,
     apps: apps::Rules,
     updates: updates::Updates,
-    total: usize,
-    latency: Option<f64>,
+    monitor: Monitor,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 
@@ -244,33 +246,49 @@ impl App {
         n.szTip[..tip.len()].copy_from_slice(&tip);
         Shell_NotifyIconW(action, &n);
     }
-    unsafe fn display(&mut self, mut p: Preview, test: bool) {
+    unsafe fn display(&mut self, p: Preview, test: bool) {
+        self.try_display(p, test);
+    }
+    unsafe fn try_display(&mut self, mut p: Preview, test: bool) -> Outcome {
         if !self.apps.apply(&mut p) {
             if self.content.as_ref().is_some_and(|old| old.uid == p.uid) {
                 self.hide_preview();
             }
-            return;
+            return Outcome::Blocked;
         }
         if self.locked || self.paused {
-            return;
+            return if self.locked {
+                Outcome::Locked
+            } else {
+                Outcome::Paused
+            };
         }
         let mut state = 0;
         if !test
             && (SHQueryUserNotificationState(&mut state) < 0 || state != QUNS_ACCEPTS_NOTIFICATIONS)
         {
-            return;
+            return Outcome::System;
         }
         let mut work: RECT = zeroed();
         if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) == 0 {
-            return;
+            return Outcome::Error;
         }
         let height = self.layout_preview(&p, work.bottom - work.top);
         self.content = Some(p);
         let x = work.right - self.px(OW) - self.px(PREVIEW_MARGIN);
         let y = work.bottom - height - self.px(PREVIEW_MARGIN);
         self.enter_preview(work, x, y, height);
+        Outcome::Popup
     }
     unsafe fn restart(&mut self, request: Request) {
+        self.monitor.signal(if matches!(request, Request::Auto) {
+            Kind::Manual
+        } else {
+            Kind::Change
+        });
+        self.restart_link(request);
+    }
+    unsafe fn restart_link(&mut self, request: Request) {
         self.hide_preview();
         self.active_id.clear();
         self.phone.clear();
@@ -287,6 +305,7 @@ impl App {
         .into();
         self.detail.clear();
         self.control.change(request);
+        self.monitor_changed();
         self.tray(NIM_MODIFY);
     }
     unsafe fn messages(&mut self) {
@@ -297,6 +316,7 @@ impl App {
             }
             match msg {
                 Message::Offline(h, d) => {
+                    self.monitor.signal(Kind::Lost);
                     self.hide_preview();
                     self.status = Status::Offline;
                     self.hint = h;
@@ -322,6 +342,7 @@ impl App {
                     self.phone = phone.name;
                 }
                 Message::Bluetooth(phone) => {
+                    self.monitor.signal(Kind::Linked);
                     if self.status != Status::Connected {
                         self.status = Status::Linked;
                         self.phone = phone.name;
@@ -329,9 +350,15 @@ impl App {
                         self.hint = "正在启用通知…".into();
                     }
                 }
-                Message::Pending(h, d) => {
+                Message::Rebuild => self.monitor.signal(Kind::Rebuild),
+                Message::Retry(online, h, d) => {
+                    self.monitor.retry(online, &d);
                     self.hide_preview();
-                    self.status = Status::Linked;
+                    self.status = if online {
+                        Status::Linked
+                    } else {
+                        Status::Offline
+                    };
                     self.hint = h;
                     self.detail = d;
                 }
@@ -340,9 +367,13 @@ impl App {
                     PostMessageW(self.main, WIZARD, generation, 0);
                 }
                 Message::PairDone => self.pairing = false,
-                Message::SaveFailed => self.save_failed = true,
+                Message::SaveFailed => {
+                    self.save_failed = true;
+                    self.monitor.signal(Kind::Save);
+                }
                 Message::Rx(Update::Status(s)) => self.detail = s,
                 Message::Rx(Update::Ready(s)) => {
+                    self.monitor.signal(Kind::Ready);
                     self.status = Status::Connected;
                     self.pairing = false;
                     self.hint = "通知已就绪".into();
@@ -357,15 +388,17 @@ impl App {
                     preview,
                     silent,
                     parse_ms,
+                    queue_ms,
+                    first_ms,
                     ..
                 }) => {
-                    self.total += 1;
-                    self.latency = Some(parse_ms);
-                    if silent {
+                    let outcome = if silent {
                         self.apps.observe(&preview.app);
+                        Outcome::Silent
                     } else {
-                        self.display(preview, false);
-                    }
+                        self.try_display(preview, false)
+                    };
+                    self.monitor.data(outcome, parse_ms, queue_ms, first_ms);
                 }
             }
         }
@@ -436,10 +469,12 @@ impl App {
                 }
                 self.tray(NIM_MODIFY);
                 InvalidateRect(self.tutorial, null(), 0);
+                self.monitor_changed();
                 self.refresh_preview();
                 self.animate();
                 if !self.ui_test && connection::store("theme.txt", THEMES[i]).is_err() {
                     self.save_failed = true;
+                    self.monitor.signal(Kind::Save);
                 }
             }
             SHOW => {
@@ -456,6 +491,7 @@ impl App {
                         .is_err()
                 {
                     self.save_failed = true;
+                    self.monitor.signal(Kind::Save);
                 }
             }
             TEST => {
@@ -595,7 +631,7 @@ unsafe fn menu(hwnd: HWND, tray: bool) {
         );
     }
     item(SETTINGS, "蓝牙设置");
-    item(DETAILS, "连接详情");
+    item(DETAILS, "运行监控与诊断");
     item(updates::ABOUT, "关于与更新");
     sep();
     item(EXIT, "退出程序");
@@ -654,43 +690,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
     }
     if msg == WM_COMMAND && w == DETAILS {
-        let info = APP.with(|cell| {
-            let guard = cell.borrow();
-            let a = guard.as_ref().unwrap();
-            let phone = if matches!(a.status, Status::Linked | Status::Connected) {
-                format!("{} · ", a.phone)
-            } else {
-                String::new()
-            };
-            let latency = a
-                .latency
-                .map(|v| format!("{v:.1} ms"))
-                .unwrap_or_else(|| "—".into());
-            let error = if a.save_failed {
-                "\n无法保存设置，请检查本地目录权限。"
-            } else {
-                ""
-            };
-            format!(
-                concat!(
-                    "{} · {}{}\n{}\n\n本次接收：{} 条\n最近一次预览解析：{}\n\n",
-                    "耗时从收到蓝牙事件开始计算。{}"
-                ),
-                a.status.label(),
-                phone,
-                a.hint,
-                a.detail,
-                a.total,
-                latency,
-                error
-            )
-        });
-        MessageBoxW(
-            hwnd,
-            wide(&info).as_ptr(),
-            wide("PulseBridge · 连接详情").as_ptr(),
-            MB_OK,
-        );
+        diagnostics::open();
         return 0;
     }
     if msg == EDIT_APP
@@ -818,8 +818,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     a.locked = false;
                 }
             }
+            WM_POWERBROADCAST if hwnd == a.main && w == PBT_APMSUSPEND as usize => {
+                a.monitor.signal(Kind::Sleep)
+            }
             WM_POWERBROADCAST if hwnd == a.main && w == PBT_APMRESUMEAUTOMATIC as usize => {
-                a.restart(Request::Auto)
+                a.monitor.signal(Kind::Wake);
+                a.restart_link(Request::Auto)
             }
             WM_CLOSE if hwnd == a.main => {
                 a.hover(0);
@@ -902,8 +906,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 ));
                 return true;
             }
-            DATA => a.messages(),
+            DATA => {
+                a.messages();
+                a.monitor_changed();
+            }
+            diagnostics::TICK => {
+                a.monitor.poll();
+                a.monitor_changed();
+            }
+            diagnostics::STOPPED => {
+                a.monitor.signal(Kind::Stopped);
+                a.monitor_changed();
+            }
             TRAY if l as u32 == WM_LBUTTONUP => a.command(SHOW),
+            TRAY if l as u32 == NIN_BALLOONUSERCLICK && a.monitor.balloon => {
+                PostMessageW(hwnd, WM_COMMAND, DETAILS, 0);
+            }
             TRAY if l as u32 == NIN_BALLOONUSERCLICK => a.command(updates::ABOUT),
             TRAY if l as u32 == WM_RBUTTONUP => {
                 PostMessageW(hwnd, MENU, 1, 0);
@@ -1074,8 +1092,7 @@ fn main() {
             content: None,
             apps: apps::Rules::load(ui_test),
             updates: updates::Updates::load(ui_test),
-            total: 0,
-            latency: None,
+            monitor: Monitor::start(main, ui_test),
         };
         a.tray(NIM_ADD);
         APP.with(|cell| *cell.borrow_mut() = Some(a));
@@ -1108,7 +1125,10 @@ fn main() {
             }
             SendMessageW(main, DATA, 0, 0);
         } else {
-            thread::spawn(move || connection::supervise(hwnd, control, tx));
+            thread::spawn(move || {
+                let _guard = diagnostics::ThreadExit(hwnd);
+                connection::supervise(hwnd, control, tx)
+            });
             SetTimer(main, updates::TIMER, 86_400_000, None);
             PostMessageW(main, WM_TIMER, updates::TIMER, 0);
         }
@@ -1118,7 +1138,10 @@ fn main() {
             DispatchMessageW(&msg);
         }
         WTSUnRegisterSessionNotification(main);
-        let app = APP.with(|cell| cell.borrow_mut().take());
+        let mut app = APP.with(|cell| cell.borrow_mut().take());
+        if let Some(a) = app.as_mut() {
+            a.monitor.finish();
+        }
         DestroyWindow(tutorial);
         DestroyWindow(popup);
         DestroyWindow(mask);

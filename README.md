@@ -84,7 +84,9 @@ Notifications travel over the local Bluetooth link. PulseBridge keeps no message
 
 **Before sharing your screen**, turn off **通知弹窗**. Popups can appear above other windows and request keyboard focus. Locking Windows hides the current preview. Muting popups still allows receipt and counting.
 
-iOS decides what it shares. PulseBridge requests up to 192 UTF-8 bytes for the title and 1024 for the body. Expanding cannot reveal hidden content. The time in **连接详情** measures processing after Windows receives the event, excluding iOS delivery and screen rendering.
+iOS decides what it shares. PulseBridge requests up to 192 UTF-8 bytes for the title and 1024 for the body. Expanding cannot reveal hidden content. The time in **连接详情 → 运行监控与诊断** measures processing after Windows receives the event, excluding iOS delivery and screen rendering.
+
+The development build keeps local performance statistics and categorized events for up to seven days by default. **监控设置** lets you choose 24 hours or session only, clear records or disable monitoring. Reports exclude message content, app sources and device identifiers. Preview a report before copying or saving it. Nothing is automatically uploaded for diagnostics.
 
 ## Troubleshooting
 

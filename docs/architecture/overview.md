@@ -11,6 +11,10 @@ flowchart LR
   B -->|Message + DATA| U[Win32 主线程]
   U -->|Control 请求及批次号| B
   U --> A[应用规则与弹窗]
+  U -->|固定类别与测量值| M[Monitor 本地聚合]
+  M -->|批量快照| D[进程采样与短期存储线程]
+  D -->|样本与保存结果| U
+  M -->|用户主动选择| P[脱敏报告预览]
   G[GitHub Releases] --> R[更新检查线程]
   R -->|READY| U
 ```

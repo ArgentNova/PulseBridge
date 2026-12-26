@@ -574,11 +574,11 @@ impl Sheet<'_> {
     unsafe fn settings(&mut self, app: &App, x: i32, right: i32) {
         let p = self.p;
         let ui = self.ui;
-        let metrics = app
-            .latency
-            .map(|v| format!("{v:.1} ms"))
-            .unwrap_or_else(|| "暂无数据".into());
-        let total = format!("{} 条", app.total);
+        let summary = if ui.page == 13 {
+            app.monitor.summary()
+        } else {
+            String::new()
+        };
         let rows = match ui.page {
             12 => vec![
                 (
@@ -620,27 +620,7 @@ impl Sheet<'_> {
             ],
             13 => vec![
                 ("\u{e702}", "蓝牙连接", app.hint.as_str(), 21, "重新连接"),
-                (
-                    "\u{ea8f}",
-                    "本次接收",
-                    "本次启动后收到的通知数量",
-                    0,
-                    &total,
-                ),
-                (
-                    "\u{e9d9}",
-                    "最近一次解析耗时",
-                    "从蓝牙事件到通知内容解析完成",
-                    0,
-                    &metrics,
-                ),
-                (
-                    "\u{e946}",
-                    "技术信息",
-                    "查看蓝牙会话参数和诊断信息",
-                    27,
-                    "查看详情",
-                ),
+                ("\u{e9d9}", "运行监控与诊断", &summary, 27, "查看详情"),
             ],
             _ => vec![
                 ("", THEMES[0], "蓝色强调色", 22, ""),

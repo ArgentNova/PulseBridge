@@ -332,6 +332,7 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                         || recovery.rebuild_due(Instant::now())
                 }) {
                     trace.record("rebuild attachment");
+                    let _ = tx.try_send((generation, Message::Rebuild));
                     assist.stop(&trace);
                     attachment = None;
                 }
@@ -464,9 +465,9 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                     } else {
                         "通知未就绪，正在重试"
                     };
-                    post(Message::Pending(reason.into(), error.clone()));
+                    post(Message::Retry(true, reason.into(), error.clone()));
                 } else {
-                    post(Message::Offline(hint.into(), error.clone()));
+                    post(Message::Retry(false, hint.into(), error.clone()));
                 }
                 // The phone can come back during a pending GATT request as
                 // well as during backoff. Retry with fresh handles in both cases.
