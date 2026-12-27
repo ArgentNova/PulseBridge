@@ -67,6 +67,7 @@ Open **通知设置 → 应用通知 → 管理** (Notification settings → App
 | 屏蔽 · Block | No popup; the received count still increases |
 
 - **Long messages:** click **展开** to expand and scroll. The timer pauses until you collapse the popup. With the popup focused, `Enter` or `Space` toggles expansion and `Esc` closes it. A new alert can replace the current preview.
+- **WeChat:** click anywhere outside the buttons on a real iPhone WeChat popup to bring WeChat for Windows to the foreground or start the installed client. PulseBridge passes no message or contact details. Choose the conversation and reply in WeChat. Test popups keep their usual behavior.
 - **Icons:** ANCS supplies an app identifier. PulseBridge uses a local icon or initial, or you can choose a PNG/JPG (up to 8 MB, longest side 4096 px).
 - **Appearance:** choose Ocean, Jade or Violet under **外观设置**. Use `--reduce-motion` to skip animations for one session.
 
@@ -86,7 +87,7 @@ Notifications travel over the local Bluetooth link. PulseBridge keeps no message
 
 iOS decides what it shares. PulseBridge requests up to 192 UTF-8 bytes for the title and 1024 for the body. Expanding cannot reveal hidden content. The time in **连接详情 → 运行监控与诊断** measures processing after Windows receives the event, excluding iOS delivery and screen rendering.
 
-The development build keeps local performance statistics and categorized events for up to seven days by default. **监控设置** lets you choose 24 hours or session only, clear records or disable monitoring. Use **导出近 7 日日志报告** to save the available data as a JSON file. Review it before sharing. Reports exclude message content, app sources and device identifiers. Nothing is automatically uploaded for diagnostics.
+Starting in v0.5.0, PulseBridge keeps local performance statistics and categorized events for up to seven days by default. **监控设置** lets you choose 24 hours or session only, clear records or disable monitoring. Use **导出近 7 日日志报告** to save the available data as a JSON file. Review it before sharing. Reports exclude message content, app sources and device identifiers. Nothing is automatically uploaded for diagnostics.
 
 ## Troubleshooting
 

@@ -69,8 +69,39 @@ pub(super) struct Panel {
     hover: [u8; 2],
     pub(super) layout: PreviewLayout,
     resize: Option<Tween>,
+    wechat: bool,
+    opening: Option<wechat::Request>,
+    pub(super) open_error: Option<wechat::Error>,
 }
 impl Panel {
+    fn set_source(&mut self, app: &str, test: bool) {
+        self.wechat = !test && app == "com.tencent.xin";
+        self.opening = None;
+        self.open_error = None;
+    }
+    fn can_expand(&self) -> bool {
+        self.layout.full > self.layout.compact || self.layout.max_scroll > 0
+    }
+    fn hit(&self, x: i32, y: i32, scale: f32) -> usize {
+        // The layered window itself is scaled during entry.
+        let factor = 0.97 + 0.03 * ease(self.phase.panel);
+        let width = ((OW as f32 * scale).round() * factor).round() as i32;
+        let height = (self.height as f32 * factor).round() as i32;
+        if self.closing() || !(0..width).contains(&x) || !(0..height).contains(&y) {
+            return 0;
+        }
+        let x = x * OW / width;
+        let y = (y as f32 / (scale * factor)) as i32;
+        if x >= OW - 40 && y < 40 {
+            8
+        } else if self.can_expand() && (OW - 102..OW - 40).contains(&x) && (4..39).contains(&y) {
+            FOLD
+        } else if self.wechat {
+            OPEN_WECHAT
+        } else {
+            0
+        }
+    }
     fn resize_to(&mut self, height: i32) {
         self.origin.y += self.height - height;
         self.height = height;
@@ -237,9 +268,65 @@ fn lerp(a: u32, b: u32, k: u32) -> u32 {
 }
 
 impl App {
+    pub(crate) fn preview_hit(&self, x: i32, y: i32) -> usize {
+        self.ui.glass.hit(x, y, self.scale)
+    }
     pub(crate) fn can_expand(&self) -> bool {
-        let l = &self.ui.glass.layout;
-        l.full > l.compact || l.max_scroll > 0
+        self.ui.glass.can_expand()
+    }
+    pub(crate) fn preview_expires(&self) -> bool {
+        !self.expanded() && self.ui.glass.opening.is_none()
+    }
+    unsafe fn cancel_press(&mut self) {
+        if self.ui.down == OPEN_WECHAT {
+            self.ui.down = 0;
+            if GetCapture() == self.popup {
+                ReleaseCapture();
+            }
+        }
+    }
+    pub(crate) unsafe fn open_wechat(&mut self) {
+        let panel = &mut self.ui.glass;
+        if !panel.wechat || panel.closing() || panel.opening.is_some() {
+            return;
+        }
+        if SetTimer(self.popup, WECHAT_RESULT, 50, None) != 0 {
+            if let Ok(request) = wechat::Request::start() {
+                KillTimer(self.popup, 1);
+                panel.opening = Some(request);
+                panel.open_error = None;
+                self.refresh_preview();
+                return;
+            }
+        }
+        self.finish_open(Err(wechat::Error::Failed));
+    }
+    pub(crate) unsafe fn wechat_result(&mut self) {
+        if let Some(result) = self
+            .ui
+            .glass
+            .opening
+            .as_ref()
+            .and_then(wechat::Request::poll)
+        {
+            self.finish_open(result);
+        }
+    }
+    unsafe fn finish_open(&mut self, result: Result<(), wechat::Error>) {
+        KillTimer(self.popup, WECHAT_RESULT);
+        self.ui.glass.opening = None;
+        if let Err(error) = result {
+            self.ui.glass.open_error = Some(error);
+            self.refresh_preview();
+            if self.content.is_some() && !self.expanded() {
+                self.preview_timeout();
+            }
+        } else {
+            // Never restore the previous foreground window over WeChat.
+            self.ui.glass.previous = null_mut();
+            self.ui.glass.previous_focus = null_mut();
+            self.dismiss();
+        }
     }
     pub(crate) fn expanded(&self) -> bool {
         self.ui.glass.layout.expanded
@@ -248,6 +335,7 @@ impl App {
         (self.ui.glass.layout.full - self.px(TITLE_TOP + 12 + BODY_LINE)).max(self.px(BODY_LINE))
     }
     pub(crate) unsafe fn scroll_preview(&mut self, delta: i32) {
+        self.cancel_press();
         let l = &mut self.ui.glass.layout;
         let next = l.scroll.saturating_add(delta).clamp(0, l.max_scroll);
         if l.expanded && l.scroll != next {
@@ -280,17 +368,30 @@ impl App {
         }
         KillTimer(self.popup, 1);
         self.refresh_preview();
-        if self.content.is_some() && !self.expanded() {
+        if self.content.is_some() && self.preview_expires() {
             self.preview_timeout();
         }
     }
     fn preview_hover(&self) -> [u8; 2] {
         [8, FOLD].map(|id| (self.ui.strength(id) * 100.) as u8)
     }
-    pub(crate) unsafe fn enter_preview(&mut self, work: RECT, x: i32, y: i32, height: i32) {
+    pub(crate) unsafe fn enter_preview(
+        &mut self,
+        work: RECT,
+        x: i32,
+        y: i32,
+        height: i32,
+        test: bool,
+    ) {
+        self.cancel_press();
+        KillTimer(self.popup, WECHAT_RESULT);
         let fresh = IsWindowVisible(self.popup) == 0;
         let opening = fresh || self.ui.glass.closing();
         let panel = &mut self.ui.glass;
+        let Some(content) = &self.content else {
+            return;
+        };
+        panel.set_source(&content.app, test);
         panel.origin = POINT { x, y };
         panel.resize = None;
         panel.height = height;
@@ -391,6 +492,9 @@ impl App {
         if self.content.is_none() || self.ui.glass.closing() {
             return;
         }
+        self.cancel_press();
+        KillTimer(self.popup, WECHAT_RESULT);
+        self.ui.glass.opening = None;
         KillTimer(self.popup, 1);
         self.ui.glass.resize = None;
         if !self.ui.motion || SetTimer(self.main, FRAME, 10, None) == 0 {
@@ -404,6 +508,8 @@ impl App {
         });
     }
     pub(crate) unsafe fn hide_preview(&mut self) {
+        self.cancel_press();
+        KillTimer(self.popup, WECHAT_RESULT);
         KillTimer(self.popup, 1);
         let previous = self.ui.glass.previous;
         let focus = self.ui.glass.previous_focus;
@@ -480,6 +586,66 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wechat_body_includes_margins_but_excludes_buttons_and_outside() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let px = |n: i32| (n as f32 * scale).round() as i32;
+            let mut p = Panel {
+                phase: Phase::OPEN,
+                ..Default::default()
+            };
+            p.set_source("com.tencent.xin", false);
+            p.layout.compact = px(116);
+            p.layout.full = px(320);
+            for expanded in [false, true] {
+                p.layout.expanded = expanded;
+                p.height = if expanded {
+                    p.layout.full
+                } else {
+                    p.layout.compact
+                };
+                for (x, y) in [
+                    (26, 22),
+                    (52, 22),
+                    (60, 48),
+                    (60, 76),
+                    (1, 52),
+                    (327, 65),
+                    (180, 1),
+                ] {
+                    assert_eq!(p.hit(px(x), px(y), scale), OPEN_WECHAT);
+                }
+                assert_eq!(p.hit(px(110), p.height - 1, scale), OPEN_WECHAT);
+                assert_eq!(p.hit(px(250), px(22), scale), FOLD);
+                assert_eq!(p.hit(px(304), px(22), scale), 8);
+                assert_eq!(p.hit(-1, px(50), scale), 0);
+                assert_eq!(p.hit(px(50), p.height, scale), 0);
+                assert_eq!(p.hit(px(OW), px(60), scale), 0);
+            }
+        }
+    }
+    #[test]
+    fn only_real_exact_source_and_no_stale_error() {
+        let mut p = Panel {
+            phase: Phase::OPEN,
+            height: OH,
+            ..Default::default()
+        };
+        p.set_source("com.tencent.xin", false);
+        assert_eq!(p.hit(245, 22, 1.), OPEN_WECHAT);
+        for (app, test) in [
+            ("com.tencent.xin", true),
+            ("com.tencent.xin.extra", false),
+            ("微信", false),
+            ("com.apple.mobilemail", false),
+        ] {
+            p.open_error = Some(wechat::Error::Failed);
+            p.set_source(app, test);
+            assert!(p.open_error.is_none());
+            assert_eq!(p.hit(50, 65, 1.), 0);
+            assert_eq!(p.hit(304, 22, 1.), 8);
+        }
+    }
     #[test]
     fn independent_timelines_and_reverse() {
         let start = Phase::default();

@@ -591,6 +591,15 @@ impl App {
             (13, mix(p.accent, p.ink, 0.22), true),
             0,
         );
+        if let Some(error) = self.ui.glass.open_error {
+            self.label(
+                dc,
+                [82, 8, 142, 28],
+                error.message(),
+                (13, 0xb42318, false),
+                0,
+            );
+        }
         if fold {
             self.label(
                 dc,
