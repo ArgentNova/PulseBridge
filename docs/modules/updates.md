@@ -5,9 +5,9 @@ status: current
 source_files: ["src/updates.rs", "src/updates/github.rs"]
 related_files: ["src/main.rs", "src/view/dashboard.rs"]
 reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-26
-source_digest: 9f61a5e3145beb6f25fa305212e058f7b5498a678df5512b133d5025b5ed87df
-review_note: 核对共用托盘点击分发，版本筛选、网络请求和更新偏好不变
+last_reviewed: 2026-12-27
+source_digest: 928b78312f1ad92d8d51b00b896eba2bec35e1e741ebe500fd1bce88da67ae5a
+review_note: 弹窗结果定时器和按下标识独立，主窗口更新定时器与托盘提醒不变
 ---
 
 # 更新检查

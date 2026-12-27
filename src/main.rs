@@ -5,6 +5,7 @@ mod diagnostics;
 use diagnostics::{Kind, Monitor, Outcome};
 mod updates;
 mod view;
+mod wechat;
 use connection::{Control, Request};
 use pulsebridge::{
     ancs::{self, Preview},
@@ -58,7 +59,9 @@ const MINIMIZE: usize = 11;
 const HIDE: usize = 12;
 const THEME: usize = 20;
 const FOLD: usize = 28;
+const OPEN_WECHAT: usize = usize::MAX;
 const FRAME: usize = 2;
+const WECHAT_RESULT: usize = 3;
 const DEVICE: usize = 100;
 const W: i32 = 856;
 const H: i32 = 504;
@@ -277,7 +280,7 @@ impl App {
         self.content = Some(p);
         let x = work.right - self.px(OW) - self.px(PREVIEW_MARGIN);
         let y = work.bottom - height - self.px(PREVIEW_MARGIN);
-        self.enter_preview(work, x, y, height);
+        self.enter_preview(work, x, y, height, test);
         Outcome::Popup
     }
     unsafe fn restart(&mut self, request: Request) {
@@ -419,16 +422,7 @@ impl App {
             };
         }
         if hwnd == self.popup {
-            return if (OW - 40..OW).contains(&pt.0) && (0..40).contains(&pt.1) {
-                8
-            } else if self.can_expand()
-                && (OW - 102..OW - 40).contains(&pt.0)
-                && (4..39).contains(&pt.1)
-            {
-                FOLD
-            } else {
-                0
-            };
+            return self.preview_hit(x, y);
         }
         self.ui.hit(pt)
     }
@@ -771,7 +765,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_TIMER if hwnd == a.main && w == updates::TIMER => a.check_updates(false),
             updates::READY if hwnd == a.main => a.update_ready(),
-            WM_TIMER if hwnd == a.popup && w == 1 && !a.expanded() => a.dismiss(),
+            WM_TIMER if hwnd == a.popup && w == WECHAT_RESULT => a.wechat_result(),
+            WM_TIMER if hwnd == a.popup && w == 1 && a.preview_expires() => a.dismiss(),
             WM_SETTINGCHANGE => {
                 a.ui.animation_policy();
                 a.sync_preview_policy();
@@ -859,6 +854,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                     match id {
                         FOLD => a.toggle_preview(),
                         8 => a.dismiss(),
+                        OPEN_WECHAT => a.open_wechat(),
                         _ if !a.expanded() => a.dismiss(),
                         _ => {}
                     }

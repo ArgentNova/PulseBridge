@@ -5,9 +5,9 @@ status: current
 source_files: ["src/ble.rs", "src/connection.rs", "src/probe.rs"]
 related_files: ["src/main.rs", "src/ancs.rs", "src/view/dashboard.rs"]
 reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-26
-source_digest: eebb16ec02f4c703e427620bb5d0c8c09ce35e161249fc4fffcfdb3c02943227
-review_note: 核对批次隔离和重建与重试信号，未更改连接、订阅和退避策略
+last_reviewed: 2026-12-27
+source_digest: c91896add1327b30f15d54da411c3c1ac0f242cfb231f3ac0c519f859cf8565c
+review_note: 更新主线程源码引用，微信点击与主窗口按下状态隔离，连接订阅和重试不变
 ---
 
 # PulseBridge 蓝牙连接技术实现与维护指南
@@ -16,7 +16,7 @@ review_note: 核对批次隔离和重建与重试信号，未更改连接、订�
 
 这份文档回答三个问题：电脑怎样找到正确的 iPhone？蓝牙接通后怎样接收一条通知？手机离开再回来时，哪些工作由 Windows 完成，哪些要由我们自己做？
 
-> **版本边界**：`v0.4.0` 正式版每轮先枚举候选手机。本开发版优先按已知设备 ID 打开手机，并把辅助广播提前到 ANCS 服务发现之前。长时间离开后已有一次实测仍需手动重启 Windows 蓝牙。本文记录现有实现和验证方法，不把这次恢复算作无人干预重连成功。
+> **版本边界**：`v0.4.0` 每轮先枚举候选手机。`v0.5.0` 优先按已知设备 ID 打开手机，并把辅助广播提前到 ANCS 服务发现之前。长时间离开后已有一次实测仍需手动重启 Windows 蓝牙。本文记录现有实现和验证方法，不把这次恢复算作无人干预重连成功。
 
 ## 阅读路线
 
@@ -59,7 +59,7 @@ review_note: 核对批次隔离和重建与重试信号，未更改连接、订�
 
 ## 2. 从程序入口找到负责连接的代码
 
-先打开 [`main.rs` 的 `main`](../../src/main.rs#L1057-L1134)，搜索 `connection::supervise`。正常启动时，主线程创建一个有界消息通道，把连接工作交给后台线程，自己继续处理窗口消息。`ThreadExit` 在连接线程结束时通知本地监控。
+先打开 [`main.rs` 的 `main`](../../src/main.rs#L1053-L1135)，搜索 `connection::supervise`。正常启动时，主线程创建一个有界消息通道，把连接工作交给后台线程，自己继续处理窗口消息。`ThreadExit` 在连接线程结束时通知本地监控。
 
 ```rust
 let (tx, rx) = mpsc::sync_channel(512);
@@ -91,7 +91,7 @@ flowchart LR
 
 | 文件 | 先读哪些符号 | 负责的决定 |
 |---|---|---|
-| [`src/main.rs`](../../src/main.rs#L283-L408) | `App::restart`、`App::messages`、`Status` | 用户要做什么，界面显示什么 |
+| [`src/main.rs`](../../src/main.rs#L286-L411) | `App::restart`、`App::messages`、`Status` | 用户要做什么，界面显示什么 |
 | [`src/view/dashboard.rs`](../../src/view/dashboard.rs#L733-L794) | `dashboard_action` | 手机行、配对与重连按钮怎样分发命令 |
 | [`src/connection.rs`](../../src/connection.rs#L217-L510) | `supervise`、`Control`、`Recovery`、`Assist` | 连谁、什么时候重试、何时重建、何时记录成功 |
 | [`src/ble.rs`](../../src/ble.rs#L547-L724) | `phones`、`Pairing`、`Attachment`、`Link`、`run_link` | 调用 Windows API、广播、发现、订阅和接收回调 |
@@ -106,7 +106,7 @@ flowchart LR
 
 | 入口 | 请求 | 效果 |
 |---|---|---|
-| 正常启动、菜单“重新连接”、[休眠唤醒](../../src/main.rs#L821-L827) | `Auto` | 使用当前优先设备；初始值来自本地记录 |
+| 正常启动、菜单“重新连接”、[休眠唤醒](../../src/main.rs#L816-L822) | `Auto` | 使用当前优先设备；初始值来自本地记录 |
 | 手机行或托盘选择具体手机 | `Choose(id)` | 立即改用指定 ID，成功订阅后再持久化 |
 | “配对新 iPhone” | `Pair` | 记录旧列表，打开配对向导，观察新增手机 |
 | 托盘退出 | `Quit` | 请求后台结束并退出窗口消息循环。关闭主窗口通常只隐藏到托盘 |
@@ -117,7 +117,7 @@ flowchart LR
 let stopped = || control.current() != generation;
 ```
 
-例如，正在连 A 时选择 B，旧任务检查到批次号变化就退出。旧回调即使晚到，界面也会在 [`App::messages`](../../src/main.rs#L311-L317) 中跳过旧批次。`PostMessageW(DATA)` 负责唤醒窗口，真正的数据在 Rust 通道里。
+例如，正在连 A 时选择 B，旧任务检查到批次号变化就退出。旧回调即使晚到，界面也会在 [`App::messages`](../../src/main.rs#L314-L320) 中跳过旧批次。`PostMessageW(DATA)` 负责唤醒窗口，真正的数据在 Rust 通道里。
 
 **边界**：普通自动重试沿用同一个批次号。它能隔离 A、B 两次用户选择，但不能区分同一批次内第 3 次和第 4 次重建。所以旧事件处理器仍要及时注销。
 
@@ -219,7 +219,7 @@ flowchart TD
 
 ### 5.1 用户主动配对
 
-点击“配对新 iPhone”后，[连接线程](../../src/connection.rs#L278-L326)记录当前候选列表，发送 `Wizard` 消息，并尝试 `Pairing::begin_until(true, stopped)`。[主窗口](../../src/main.rs#L709-L733)确认批次仍有效后，打开 Windows 的 `DevicePairingWizard.exe`，启动失败时回退到系统蓝牙设置。
+点击“配对新 iPhone”后，[连接线程](../../src/connection.rs#L278-L326)记录当前候选列表，发送 `Wizard` 消息，并尝试 `Pairing::begin_until(true, stopped)`。[主窗口](../../src/main.rs#L703-L727)确认批次仍有效后，打开 Windows 的 `DevicePairingWizard.exe`，启动失败时回退到系统蓝牙设置。
 
 两端由用户核对并确认配对码，iPhone 还需允许“共享系统通知”。首次成功查询列表并尝试启动配对广播后开始计时。每次查询成功，先判断是否恰好新增一台候选；若有就连接它。否则，未满 120 秒时等待约 1 秒再查，达到时限后结束配对模式，按现有目标和普通选择规则继续。辅助广播失败不会阻止用户使用系统向导。
 
@@ -238,7 +238,7 @@ flowchart TD
 
 ### 5.3 已配对手机离线时的时序
 
-正式版曾在打开 ANCS 服务后才尝试广播。若服务发现直接失败，执行不到那一步。开发版把它移到 [`active.listen` 之前](../../src/connection.rs#L372-L409)：
+`v0.4.0` 在打开 ANCS 服务后才尝试广播。若服务发现直接失败，执行不到那一步。`v0.5.0` 把它移到 [`active.listen` 之前](../../src/connection.rs#L372-L409)：
 
 1. 已打开并验证目标设备，BLE 仍未接通，且当前批次满足冷却条件，尝试 `Pairing::begin_until(false, ...)`。`false` 传给本地服务的 `SetIsDiscoverable`，此时不打开配对向导。它不代表停止发送服务请求广播。
 2. 本地服务请求可连接广播，约 300 ms 后启动服务请求广播。随后最多检查两轮，每轮先等约 500 ms；遇到特定中止、停止或未启动状态时尝试重启相应对象。整个辅助启动有约 4 秒的取消条件，连接已恢复时也会取消。
@@ -314,7 +314,7 @@ sequenceDiagram
 
 ### 7.1 有接收计数却没弹窗，先查哪里
 
-[`App::messages`](../../src/main.rs#L387-L402) 收到 `Update::Data` 后先判断静默。普通通知还要经过 [`App::try_display`](../../src/main.rs#L252-L282) 的应用规则、锁屏、弹窗开关和 Windows 通知状态检查。[运行监控](diagnostics.md)按结果计数并汇总耗时。计数增加而没弹窗时先检查这些条件。测试弹窗和 `--ui-test` 使用模拟数据，无法证明蓝牙链路有效。
+[`App::messages`](../../src/main.rs#L390-L405) 收到 `Update::Data` 后先判断静默。普通通知还要经过 [`App::try_display`](../../src/main.rs#L255-L285) 的应用规则、锁屏、弹窗开关和 Windows 通知状态检查。[运行监控](diagnostics.md)按结果计数并汇总耗时。计数增加而没弹窗时先检查这些条件。测试弹窗和 `--ui-test` 使用模拟数据，无法证明蓝牙链路有效。单击[真实微信通知](notifications.md)只操作本地客户端，不向 ANCS 写入通知操作。
 
 <a id="recovery"></a>
 
@@ -406,7 +406,7 @@ fn fresh_discovery(&mut self, reopened: bool, online: bool) -> bool {
 
 定期重建要求 `failures >= 3` **且**距离 `failed_since` 至少 60 秒，在下一轮复用检查时执行。成功重开后重新计时，仍保留失败次数和退避。它不是每分钟固定执行的定时器。`0x80000013` 等对象关闭情况还有独立的立即释放路径。
 
-> **界面状态对照**：[`Status::Offline`](../../src/main.rs#L91-L105) 是“未连接”，`Connecting` 是“连接中”，`Linked` 和 `Connected` 都显示“已连接”。区分后二者要看副标题。`Message::Retry` 按 BLE 在线标志进入 `Linked` 或 `Offline`；`Update::Ready` 才切换到 `Connected`。复用检查决定重建时另用 `try_send` 通知监控，不等待回执。
+> **界面状态对照**：[`Status::Offline`](../../src/main.rs#L94-L108) 是“未连接”，`Connecting` 是“连接中”，`Linked` 和 `Connected` 都显示“已连接”。区分后二者要看副标题。`Message::Retry` 按 BLE 在线标志进入 `Linked` 或 `Offline`；`Update::Ready` 才切换到 `Connected`。复用检查决定重建时另用 `try_send` 通知监控，不等待回执。
 
 <a id="lifetime"></a>
 
@@ -456,7 +456,7 @@ fn fresh_discovery(&mut self, reopened: bool, online: bool) -> bool {
 
 ### 10.1 如何记录和读取
 
-开发版按启动参数启用 [`Trace`](../../src/connection.rs#L158-L184)。若已经带参数运行，只需读取现有文件。主程序使用[单实例互斥量](../../src/main.rs#L951-L959)，再次双击通常只唤起原窗口，无法给已有进程补加启动参数。**正在做长期测试时不要为查看日志重启程序。**
+程序按启动参数启用 [`Trace`](../../src/connection.rs#L158-L184)。若已经带参数运行，只需读取现有文件。主程序使用[单实例互斥量](../../src/main.rs#L947-L955)，再次双击通常只唤起原窗口，无法给已有进程补加启动参数。**正在做长期测试时不要为查看日志重启程序。**
 
 ```powershell
 # 仅在托盘中已退出旧实例、准备开始新一轮测试时运行

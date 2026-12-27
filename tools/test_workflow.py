@@ -15,8 +15,8 @@ from unittest.mock import patch
 from check_docs import (ROOT, Tree, audit, confirm_published, isolated_snapshots, parse,
                         snapshot, stamp, MODULES, PREFIX, prior_release, version)
 from check_record import validate
-from review import (AGENT, agent_spec, context, prepare_directory, result, review_input,
-                    run, validate_agent, verdict)
+from review import (AGENT, ContextOverflow, agent_spec, context, prepare_directory, result,
+                    review_input, run, validate_agent, validate_batches, verdict)
 
 
 def git(*args):
@@ -449,6 +449,20 @@ class Workflow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unexpected file'):
             review_input(self.base, Tree(snapshot()), '', '')
 
+    def test_release_record_pr_includes_unchanged_modules(self):
+        record = Path('docs/reviews/v1.0.0.json')
+        record.parent.mkdir(exist_ok=True)
+        record.write_text(json.dumps(release_record(self.base)), 'utf8')
+        Path('docs/extra.md').write_text('extra change')
+        tree = Tree(snapshot())
+        full = review_input(self.base, tree, '', '')
+        split = ''.join(review_input(self.base, tree, '', '', batch=(i, i + 1)) for i in range(2))
+        for material in (full, split):
+            for module in MODULES:
+                self.assertIn(f'--- {PREFIX}{module}.md ---', material)
+            self.assertIn('--- src/ancs.rs ---', material)
+            self.assertIn('--- tools/review.py ---', material)
+
     def begin(self, args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -678,12 +692,57 @@ class Workflow(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unexpected file'):
             review_input(self.base, Tree(snapshot()), '', '')
         restricted.unlink()
-        Path('docs/example.md').write_text('x' * 240001)
-        with self.assertRaisesRegex(ValueError, 'exceeds'):
-            review_input(self.base, Tree(snapshot()), '', '')
+        large = 'x' * 520000 + 'end-of-large-patch'
+        Path('docs/example.md').write_text(large)
+        material = review_input(self.base, Tree(snapshot()), '', '')
+        self.assertIn(large, material)
+        self.assertTrue(material.endswith('END OF REVIEW MATERIAL'))
         Path('private.log').write_text('never send')
         with self.assertRaisesRegex(ValueError, 'unexpected file'):
             review_input(self.base, Tree(snapshot()), '', '')
+
+    def test_only_explicit_overflow_without_output_can_split(self):
+        error = dict(type='error', sessionID='ses_overflow', error={'name': 'ContextOverflowError'})
+        with self.assertRaises(ContextOverflow):
+            result(json.dumps(error))
+        text = dict(type='text', sessionID='ses_overflow', part={'text': 'REVIEW: CHANGES_REQUESTED'})
+        for events in ([text, error], [dict(error, error={'name': 'APIError'})]):
+            with self.assertRaisesRegex(ValueError, 'unexpected tool call'):
+                result('\n'.join(map(json.dumps, events)))
+
+    @patch('review.invoke')
+    def test_model_overflow_preserves_both_batches(self, invoke):
+        args = self.candidate()
+        Path('docs/second.md').write_text('second-change')
+        self.begin(args)
+        invoke.side_effect = [ContextOverflow(), ('ses_first', 'first\nREVIEW: PASS', True),
+                              ('ses_last', 'last\nREVIEW: PASS', True)]
+        run(args)
+        full, first, last = [call.args[1] for call in invoke.call_args_list]
+        for material in (full, first, last):
+            self.assertTrue(material.endswith('END OF REVIEW MATERIAL'))
+            self.assertIn(self.base.id, material)
+        self.assertIn('+candidate', first)
+        self.assertNotIn('+second-change', first)
+        self.assertIn('+second-change', last)
+        record = json.loads(next(self.store.glob('*.json')).read_text('utf8'))
+        self.assertEqual(record['prior_batches'][0]['session'], 'ses_first')
+        self.assertEqual(record['session'], 'ses_last')
+        validate_batches(record)
+        with self.assertRaisesRegex(ValueError, 'inconsistent review batch'):
+            validate_batches(dict(record, prior_batches=[]))
+
+    @patch('review.invoke')
+    def test_split_stops_and_preserves_veto(self, invoke):
+        args = self.candidate()
+        Path('docs/second.md').write_text('second-change')
+        self.begin(args)
+        invoke.side_effect = [ContextOverflow(), ('ses_no', 'P1\nREVIEW: CHANGES_REQUESTED', False)]
+        with self.assertRaisesRegex(ValueError, 'changes requested'):
+            run(args)
+        with self.assertRaisesRegex(ValueError, 'rejected candidate'):
+            self.begin(args)
+        self.assertEqual(invoke.call_count, 2)
 
     def test_review_binary_attributes_and_images(self):
         with Path('.gitattributes').open('a') as f:

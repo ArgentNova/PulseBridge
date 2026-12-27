@@ -803,7 +803,7 @@ impl App {
                 && (id < 31 || targets.get(id - 31) == self.ui.targets.get(id - 31))
         };
         let focus_ok = valid(self.ui.focus);
-        let down_ok = self.ui.down < 31 || valid(self.ui.down);
+        let down_ok = self.ui.down == OPEN_WECHAT || self.ui.down < 31 || valid(self.ui.down);
         for &(id, [x, y, bw, bh]) in &sheet.buttons {
             if focus_ok && id == self.ui.focus {
                 let focus = if matches!(id, 16 | CHECK)

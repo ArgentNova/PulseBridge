@@ -1,0 +1,30 @@
+{
+  "ancs": {
+    "digest": "ee848cba0e8e68b82ee515c0b6400bc483a1b5c36e906a66b1263ad09e6b7084",
+    "result": "与 v0.4.0 对照，Engine 解析逻辑未改，run_link 仍先订阅 DS 再订阅 NS。分片、移除、UID 和队列有离线测试，未模拟无线干扰。"
+  },
+  "app-rules": {
+    "digest": "2709ba640c5ced7e90dc3f950ddd7559bca0bf472aa296466a7b78b0b9b49b28",
+    "result": "核对 Rules 与 try_display：沿用屏蔽和脱敏，新增保存失败分类。标识匹配和图标往返有单测，未重跑设置界面脚本。"
+  },
+  "bluetooth": {
+    "digest": "cc636d9cf29de15977452d7144400260903fb5acfc35597c81dcf16f36e0b8eb",
+    "result": "核对 supervise、Recovery 与 Attachment 的目标选择、辅助广播冷却、重建和取消。真实通知已送达，未复测长时离线，BLE-001 仍未解决。"
+  },
+  "diagnostics": {
+    "digest": "ae978355c2df40e302e2104b1bb8656b068edcebb7df0a2620836ef755ea1a44",
+    "result": "核对 Monitor 与 report：默认保留七天，用户主动导出脱敏 JSON，未增加自动上传。保留期、导出字段、重名保护和离屏绘制有测试，未做七天连续实测。"
+  },
+  "notifications": {
+    "digest": "6febddec6e90d3ab56df404bf93c4a7c7734fe67a730f4769523f5fa316c38d0",
+    "result": "核对真实来源、固定唤醒参数、原窗口与进程退出检查。用户在开发版点击真实通知后确认微信 4.2.1.11 原窗口可拖动，未展开托盘。多账号、延迟退出与连续取消重试仍需验证。"
+  },
+  "ui": {
+    "digest": "a34e4df4ce7c0eeb52e570f22d5dd2fbe441a226c98562939bed7f661e6eebcc",
+    "result": "核对诊断窗口入口、弹窗按钮优先级、滚动取消点击及成功收起后的焦点。命中范围有单测，未覆盖全部缩放比例、锁屏和快速覆盖组合。"
+  },
+  "updates": {
+    "digest": "029577808a06327f43e57414a6fcc8db264774fd8666e6405644b5a3ec1c30aa",
+    "result": "核对 Version::newer_than 与 github::decode：同号正式版可替代开发版，要求已上传的非空 Windows ZIP。开发版六项测试含 GitHub 实时读取通过，发布后仍需验证新版本提示和下载。"
+  }
+}
