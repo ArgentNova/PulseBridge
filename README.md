@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/images/logo.png" width="92" alt="PulseBridge"></p>
+<p align="center"><img src="user-guide/images/logo.png" width="92" alt="PulseBridge"></p>
 <h1 align="center">PulseBridge</h1>
 <p align="center"><strong>Read iPhone notifications on Windows over Bluetooth.</strong></p>
 <p align="center">
@@ -8,7 +8,7 @@
   <a href="src"><img alt="Rust" src="https://img.shields.io/badge/Rust-native-353b47"></a>
 </p>
 
-<p align="center"><strong>English</strong> · <a href="docs/README.zh-CN.md">简体中文</a> · <a href="docs/README.zh-TW.md">繁體中文</a> · <a href="docs/README.ja.md">日本語</a></p>
+<p align="center"><strong>English</strong> · <a href="user-guide/README.zh-CN.md">简体中文</a> · <a href="user-guide/README.zh-TW.md">繁體中文</a> · <a href="user-guide/README.ja.md">日本語</a></p>
 
 PulseBridge brings Messages, WeChat, Mail and other iPhone alerts to the corner of your desktop. Keep the full text of a calendar reminder, show just the sender of a message, or silence a noisy app on your PC. Your iPhone settings stay as they are.
 
@@ -16,7 +16,7 @@ It runs in the Windows tray and connects directly to your iPhone through [Apple 
 
 **[Get started](#get-started)** · [Per-app controls](#per-app-controls) · [Troubleshooting](#troubleshooting) · [Download source](https://github.com/ArgentNova/PulseBridge/archive/refs/heads/main.zip) · [Report an issue](https://github.com/ArgentNova/PulseBridge/issues)
 
-![PulseBridge connected to an iPhone with a sample WeChat notification](docs/images/pulsebridge.png)
+![PulseBridge connected to an iPhone with a sample WeChat notification](user-guide/images/pulsebridge.png)
 
 *Windows screenshots with simulated messages. The desktop UI is currently in Simplified Chinese. The labels below match the app.*
 
@@ -51,13 +51,13 @@ If you downloaded the source ZIP, open the extracted project folder and start wi
 3. On the iPhone, tap **ⓘ** beside the PC and enable **Share System Notifications** if available. Allow the notification-sharing prompt.
 4. Wait for **通知已就绪** (Notifications ready), then send a new message to the phone. **已连接** (Connected) means the Bluetooth link is up; subscription can take a little longer.
 
-Press `F1` for the [pairing guide](docs/images/pairing.png). Closing the main window leaves PulseBridge in the tray. On startup it looks for the last successfully subscribed iPhone and retries after disconnection.
+Press `F1` for the [pairing guide](user-guide/images/pairing.png). Closing the main window leaves PulseBridge in the tray. On startup it looks for the last successfully subscribed iPhone and retries after disconnection.
 
 ## Per-app controls
 
 Open **通知设置 → 应用通知 → 管理** (Notification settings → App notifications → Manage). The list starts with 15 common apps and learns new sources as notifications arrive.
 
-![The same example as a full preview, title only and app only](docs/images/privacy.png)
+![The same example as a full preview, title only and app only](user-guide/images/privacy.png)
 
 | Setting | What appears on Windows |
 | --- | --- |
@@ -74,8 +74,8 @@ Open **通知设置 → 应用通知 → 管理** (Notification settings → App
 <details>
 <summary>See app controls and all three themes</summary>
 
-![WeChat muted while other apps remain enabled](docs/images/apps.png)
-![Ocean, Jade and Violet themes](docs/images/themes.png)
+![WeChat muted while other apps remain enabled](user-guide/images/apps.png)
+![Ocean, Jade and Violet themes](user-guide/images/themes.png)
 
 </details>
 
@@ -97,7 +97,7 @@ Starting in v0.5.0, PulseBridge keeps local performance statistics and categoriz
 | Ready, but no popup | Try **通知设置 → 测试弹窗**. This tests local display only. Check the global and per-app switches, Focus, full-screen mode and iOS preview permissions, then test with a **new** notification. |
 | Phone missing after pairing again | Select it again under **我的设备**. Windows may have assigned a new device ID. |
 
-For Bluetooth diagnostics, exit PulseBridge from the tray before running `.\dist\ancs-probe.exe doctor`. See the [full Chinese guide](docs/guide.zh-CN.md) for probe commands, troubleshooting and latency measurement.
+For Bluetooth diagnostics, exit PulseBridge from the tray before running `.\dist\ancs-probe.exe doctor`. See the [full Chinese guide](user-guide/guide.zh-CN.md) for probe commands, troubleshooting and latency measurement.
 
 ## Contributing
 

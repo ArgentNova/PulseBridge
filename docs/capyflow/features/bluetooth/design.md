@@ -1,20 +1,23 @@
 ---
-module: bluetooth
-type: implementation
-status: current
-source_files: ["src/ble.rs", "src/connection.rs", "src/probe.rs"]
-related_files: ["src/main.rs", "src/ancs.rs", "src/view/dashboard.rs"]
+feature: bluetooth
+depends_on:
+  - ancs
+decisions:
+  - ADR-20261228-YUA9ZM
 ---
+# Design: bluetooth
 
-# PulseBridge 蓝牙连接技术实现与维护指南
+连接线程管理设备选择、持续订阅、重试和会话恢复。
 
-**首版依据：** [提交 `829919a`](https://github.com/ArgentNova/PulseBridge/tree/829919adedcd0b4479329de0b8667704abf7e3a1) · Windows 11 x64 · Rust 2021。当前核对范围见页首元数据。源码链接相对当前仓库，行号变动后可按函数名查找。
+## PulseBridge 蓝牙连接技术实现与维护指南
+
+**首版依据：** [提交 `829919a`](https://github.com/ArgentNova/PulseBridge/tree/829919adedcd0b4479329de0b8667704abf7e3a1) · Windows 11 x64 · Rust 2021。迁移基线见[功能需求](requirements.md)。源码链接相对当前仓库，行号变动后可按函数名查找。
 
 这份文档回答三个问题：电脑怎样找到正确的 iPhone？蓝牙接通后怎样接收一条通知？手机离开再回来时，哪些工作由 Windows 完成，哪些要由我们自己做？
 
 > **版本边界**：`v0.4.0` 每轮先枚举候选手机。`v0.5.0` 优先按已知设备 ID 打开手机，并把辅助广播提前到 ANCS 服务发现之前。长时间离开后已有一次实测仍需手动重启 Windows 蓝牙。本文记录现有实现和验证方法，不把这次恢复算作无人干预重连成功。
 
-## 阅读路线
+### 阅读路线
 
 | 你想做什么 | 从这里开始 |
 |---|---|
@@ -27,7 +30,7 @@ related_files: ["src/main.rs", "src/ancs.rs", "src/view/dashboard.rs"]
 
 <a id="basics"></a>
 
-## 1. 先弄清楚“连上了”是哪一步
+### 1. 先弄清楚“连上了”是哪一步
 
 假设你昨天已经配对，今天启动 PulseBridge，手机名称下方出现“正在启用通知…”。这时 Windows 可能已经能和手机通信，但程序还没订阅苹果的通知服务。**判断通知同步是否可用，要看最后完成了哪一步。**
 
@@ -42,7 +45,7 @@ related_files: ["src/main.rs", "src/ancs.rs", "src/view/dashboard.rs"]
 
 这些是观察问题的层次。Windows 的事件有先后差异，实际代码可能在 BLE 仍处于连接过程中就请求访问 GATT 服务。经典蓝牙已连接、系统列表里显示了设备，均不足以证明 ANCS 已就绪。
 
-### 四个常用术语
+#### 四个常用术语
 
 - **BLE（Bluetooth Low Energy）**：低功耗蓝牙。Windows 和 iPhone 负责无线通信、链路管理和配对安全，应用通过系统 API 提出请求、接收事件。
 - **GATT（Generic Attribute Profile）**：组织和访问蓝牙数据的规则。一个设备可以提供多个**服务**；每个服务包含若干**特征**，特征可支持读、写或订阅。**描述符**保存特征的附加配置。
@@ -53,9 +56,9 @@ related_files: ["src/main.rs", "src/ancs.rs", "src/view/dashboard.rs"]
 
 <a id="architecture"></a>
 
-## 2. 从程序入口找到负责连接的代码
+### 2. 从程序入口找到负责连接的代码
 
-先打开 [`main.rs` 的 `main`](../../src/main.rs#L1053-L1135)，搜索 `connection::supervise`。正常启动时，主线程创建一个有界消息通道，把连接工作交给后台线程，自己继续处理窗口消息。`ThreadExit` 在连接线程结束时通知本地监控。
+先打开 [`main.rs` 的 `main`](../../../../src/main.rs#L1053-L1135)，搜索 `connection::supervise`。正常启动时，主线程创建一个有界消息通道，把连接工作交给后台线程，自己继续处理窗口消息。`ThreadExit` 在连接线程结束时通知本地监控。
 
 ```rust
 let (tx, rx) = mpsc::sync_channel(512);
@@ -83,26 +86,26 @@ flowchart LR
 
 图中 `supervise` 和 `run_link` 运行在同一条连接线程上。`supervise` 调用 `listen` 后，会一直停留在这次调用中，直到出错、取消或结束。正常监听期间不会为每条消息重新找手机。
 
-### 2.1 源码地图
+#### 2.1 源码地图
 
 | 文件 | 先读哪些符号 | 负责的决定 |
 |---|---|---|
-| [`src/main.rs`](../../src/main.rs#L286-L411) | `App::restart`、`App::messages`、`Status` | 用户要做什么，界面显示什么 |
-| [`src/view/dashboard.rs`](../../src/view/dashboard.rs#L733-L794) | `dashboard_action` | 手机行、配对与重连按钮怎样分发命令 |
-| [`src/connection.rs`](../../src/connection.rs#L217-L510) | `supervise`、`Control`、`Recovery`、`Assist` | 连谁、什么时候重试、何时重建、何时记录成功 |
-| [`src/ble.rs`](../../src/ble.rs#L547-L724) | `phones`、`Pairing`、`Attachment`、`Link`、`run_link` | 调用 Windows API、广播、发现、订阅和接收回调 |
-| [`src/ancs.rs`](../../src/ancs.rs#L1-L161) | `request`、`Engine`、`Preview` | 按字节解释苹果协议，生成可显示的摘要 |
-| [`src/probe.rs`](../../src/probe.rs#L17-L135) | `run` | 独立检查适配器、服务、订阅、计时或离线解析 |
+| [`src/main.rs`](../../../../src/main.rs#L286-L411) | `App::restart`、`App::messages`、`Status` | 用户要做什么，界面显示什么 |
+| [`src/view/dashboard.rs`](../../../../src/view/dashboard.rs#L733-L794) | `dashboard_action` | 手机行、配对与重连按钮怎样分发命令 |
+| [`src/connection.rs`](../../../../src/connection.rs#L217-L510) | `supervise`、`Control`、`Recovery`、`Assist` | 连谁、什么时候重试、何时重建、何时记录成功 |
+| [`src/ble.rs`](../../../../src/ble.rs#L547-L724) | `phones`、`Pairing`、`Attachment`、`Link`、`run_link` | 调用 Windows API、广播、发现、订阅和接收回调 |
+| [`src/ancs.rs`](../../../../src/ancs.rs#L1-L161) | `request`、`Engine`、`Preview` | 按字节解释苹果协议，生成可显示的摘要 |
+| [`src/probe.rs`](../../../../src/probe.rs#L17-L135) | `run` | 独立检查适配器、服务、订阅、计时或离线解析 |
 
-依赖见 [`Cargo.toml`](../../Cargo.toml)：`windows` 访问 WinRT 蓝牙对象，`windows-future` 提供异步操作类型，`windows-sys` 用于原生窗口和消息。连接线程通过 [`ble::init`](../../src/ble.rs#L46-L51) 初始化 WinRT；新建的设备列表线程也要独立初始化。
+依赖见 [`Cargo.toml`](../../../../Cargo.toml)：`windows` 访问 WinRT 蓝牙对象，`windows-future` 提供异步操作类型，`windows-sys` 用于原生窗口和消息。连接线程通过 [`ble::init`](../../../../src/ble.rs#L46-L51) 初始化 WinRT；新建的设备列表线程也要独立初始化。
 
-### 2.2 谁可以改变当前任务？
+#### 2.2 谁可以改变当前任务？
 
-[`Control`](../../src/connection.rs#L37-L63) 保存最新请求和 `generation`（任务批次号）。
+[`Control`](../../../../src/connection.rs#L37-L63) 保存最新请求和 `generation`（任务批次号）。
 
 | 入口 | 请求 | 效果 |
 |---|---|---|
-| 正常启动、菜单“重新连接”、[休眠唤醒](../../src/main.rs#L816-L822) | `Auto` | 使用当前优先设备；初始值来自本地记录 |
+| 正常启动、菜单“重新连接”、[休眠唤醒](../../../../src/main.rs#L816-L822) | `Auto` | 使用当前优先设备；初始值来自本地记录 |
 | 手机行或托盘选择具体手机 | `Choose(id)` | 立即改用指定 ID，成功订阅后再持久化 |
 | “配对新 iPhone” | `Pair` | 记录旧列表，打开配对向导，观察新增手机 |
 | 托盘退出 | `Quit` | 请求后台结束并退出窗口消息循环。关闭主窗口通常只隐藏到托盘 |
@@ -113,17 +116,17 @@ flowchart LR
 let stopped = || control.current() != generation;
 ```
 
-例如，正在连 A 时选择 B，旧任务检查到批次号变化就退出。旧回调即使晚到，界面也会在 [`App::messages`](../../src/main.rs#L314-L320) 中跳过旧批次。`PostMessageW(DATA)` 负责唤醒窗口，真正的数据在 Rust 通道里。
+例如，正在连 A 时选择 B，旧任务检查到批次号变化就退出。旧回调即使晚到，界面也会在 [`App::messages`](../../../../src/main.rs#L314-L320) 中跳过旧批次。`PostMessageW(DATA)` 负责唤醒窗口，真正的数据在 Rust 通道里。
 
 **边界**：普通自动重试沿用同一个批次号。它能隔离 A、B 两次用户选择，但不能区分同一批次内第 3 次和第 4 次重建。所以旧事件处理器仍要及时注销。
 
 <a id="selection"></a>
 
-## 3. 电脑怎样选中正确的手机
+### 3. 电脑怎样选中正确的手机
 
-### 3.1 先区分三个变量
+#### 3.1 先区分三个变量
 
-[`supervise` 的启动部分](../../src/connection.rs#L229-L260)先读取 `%LOCALAPPDATA%\PulseBridge\last-device.txt`。里面只有最近订阅成功的 Windows 设备标识。手机显示名称可能变化，不能用作身份依据。
+[`supervise` 的启动部分](../../../../src/connection.rs#L229-L260)先读取 `%LOCALAPPDATA%\PulseBridge\last-device.txt`。里面只有最近订阅成功的 Windows 设备标识。手机显示名称可能变化，不能用作身份依据。
 
 | 变量 | 作用范围 | 例子：上次成功连 A，这次手选 B |
 |---|---|---|
@@ -131,11 +134,11 @@ let stopped = || control.current() != generation;
 | `preferred` | 本次进程后续请求优先使用的 ID | 用户选 B 后立即变成 B |
 | `target` | 当前批次正在尝试的 ID | 当前连 B，失败后仍重试 B |
 
-保留这三个值能避免临时试连失败覆盖上一次成功记录。`Ready` 后才调用 [`store`](../../src/connection.rs#L17-L35)，先写临时文件，再改名。若写入失败，界面收到 `SaveFailed`，当前实现仍会更新进程中的 `remembered`。排查“这次能用、重启找错手机”时要检查保存是否成功。
+保留这三个值能避免临时试连失败覆盖上一次成功记录。`Ready` 后才调用 [`store`](../../../../src/connection.rs#L17-L35)，先写临时文件，再改名。若写入失败，界面收到 `SaveFailed`，当前实现仍会更新进程中的 `remembered`。排查“这次能用、重启找错手机”时要检查保存是否成功。
 
-### 3.2 已知设备直接打开，未知设备才先枚举
+#### 3.2 已知设备直接打开，未知设备才先枚举
 
-[`needs_discovery`](../../src/connection.rs#L79-L87) 是本版减少重复枚举的关键：
+[`needs_discovery`](../../../../src/connection.rs#L79-L87) 是本版减少重复枚举的关键：
 
 ```rust
 fn needs_discovery(pairing: bool, target: Option<&str>) -> bool {
@@ -167,26 +170,26 @@ flowchart TD
     N --> A
 ```
 
-[`ble::phones`](../../src/ble.rs#L80-L170) 做两次不同的查询：
+[`ble::phones`](../../../../src/ble.rs#L80-L170) 做两次不同的查询：
 
 1. 用 `GetDeviceSelectorFromPairingState(true)` 和 `FindAllAsyncAqsFilter` 获取 Windows 已配对的 BLE 设备。逐个打开对象，保留外观类别为手机或名称含 `iphone` 的候选。入选时若名称为空，填入 `iPhone`。
-2. 按 ANCS 服务 UUID 查询 Windows 已登记的服务，补充类别和名称都不明显、但已配对的手机。按设备 ID 去重和排序。这里允许空名称进入列表；[绘制设备列表](../../src/view/dashboard.rs#L287-L293)和[打开连接](../../src/ble.rs#L558-L581)时各自把空名称显示或记作 `iPhone`。同名设备仍由 ID 区分。
+2. 按 ANCS 服务 UUID 查询 Windows 已登记的服务，补充类别和名称都不明显、但已配对的手机。按设备 ID 去重和排序。这里允许空名称进入列表；[绘制设备列表](../../../../src/view/dashboard.rs#L287-L293)和[打开连接](../../../../src/ble.rs#L558-L581)时各自把空名称显示或记作 `iPhone`。同名设备仍由 ID 区分。
 
 这里查的是系统记录。列表里存在某台手机，无法说明它现在就在附近。`FromIdAsync` 取得的也只是设备对象，后续 GATT 访问和连接维护请求才可能促使系统接通链路。
 
-[`choose` 和 `newly_paired`](../../src/connection.rs#L65-L78) 的安全规则：有目标时只匹配该 ID，比较时忽略 ASCII 大小写；没有目标且恰好一台候选时才自动选；多台时由用户选择。配对时按新增 ID 判断，不能只比较列表长度。重新配对导致 ID 变化时，应让用户重新选择，避免接收别人的通知。
+[`choose` 和 `newly_paired`](../../../../src/connection.rs#L65-L78) 的安全规则：有目标时只匹配该 ID，比较时忽略 ASCII 大小写；没有目标且恰好一台候选时才自动选；多台时由用户选择。配对时按新增 ID 判断，不能只比较列表长度。重新配对导致 ID 变化时，应让用户重新选择，避免接收别人的通知。
 
-### 3.3 为什么日志里还有 `picker background`？
+#### 3.3 为什么日志里还有 `picker background`？
 
-设备列表仍要显示其他手机。已知 ID 路径在首次就绪或打开、发现失败后可启动一次[后台刷新](../../src/connection.rs#L186-L215)。如果刚做过前台枚举，会沿用它的结果。后台只发 `Message::Devices`，无权替换目标或订阅通知。
+设备列表仍要显示其他手机。已知 ID 路径在首次就绪或打开、发现失败后可启动一次[后台刷新](../../../../src/connection.rs#L186-L215)。如果刚做过前台枚举，会沿用它的结果。后台只发 `Message::Devices`，无权替换目标或订阅通知。
 
 同一批次中，若已刷新且仍持有设备对象，普通失败不会反复刷新。若对象打不开，距上次扫描至少 60 秒后可再刷新。刷新线程检查批次号，并设约 45 秒的取消条件。**即使直接打开失败，也不会自动换一台手机。**
 
 <a id="attachment"></a>
 
-## 4. `Attachment`：让 Windows 持续管理目标手机
+### 4. `Attachment`：让 Windows 持续管理目标手机
 
-跟读 [`Attachment::open_observed`](../../src/ble.rs#L547-L652)。先把它理解成一份由连接线程持有、可跨多次订阅尝试复用的设备引用。
+跟读 [`Attachment::open_observed`](../../../../src/ble.rs#L547-L652)。先把它理解成一份由连接线程持有、可跨多次订阅尝试复用的设备引用。
 
 | 顺序 | Windows API | 为什么这样做 |
 |---|---|---|
@@ -211,19 +214,19 @@ flowchart TD
 
 <a id="advertising"></a>
 
-## 5. 首次配对和离线辅助广播
+### 5. 首次配对和离线辅助广播
 
-### 5.1 用户主动配对
+#### 5.1 用户主动配对
 
-点击“配对新 iPhone”后，[连接线程](../../src/connection.rs#L278-L326)记录当前候选列表，发送 `Wizard` 消息，并尝试 `Pairing::begin_until(true, stopped)`。[主窗口](../../src/main.rs#L703-L727)确认批次仍有效后，打开 Windows 的 `DevicePairingWizard.exe`，启动失败时回退到系统蓝牙设置。
+点击“配对新 iPhone”后，[连接线程](../../../../src/connection.rs#L278-L326)记录当前候选列表，发送 `Wizard` 消息，并尝试 `Pairing::begin_until(true, stopped)`。[主窗口](../../../../src/main.rs#L703-L727)确认批次仍有效后，打开 Windows 的 `DevicePairingWizard.exe`，启动失败时回退到系统蓝牙设置。
 
 两端由用户核对并确认配对码，iPhone 还需允许“共享系统通知”。首次成功查询列表并尝试启动配对广播后开始计时。每次查询成功，先判断是否恰好新增一台候选；若有就连接它。否则，未满 120 秒时等待约 1 秒再查，达到时限后结束配对模式，按现有目标和普通选择规则继续。辅助广播失败不会阻止用户使用系统向导。
 
-**为什么配对广播可能超过 120 秒？** [查询列表](../../src/connection.rs#L278-L306)时，`ble::phones(stopped)?` 一旦出错就提前返回，跳过本轮的超时判断和 `host = None`。若配对广播已经启动、蓝牙保持开启且后续查询持续失败，程序可能持有广播对象超过 120 秒。这个时间只在查询成功时检查。以上依据源码推断，未实测持续广播时长；与已配对手机的离线辅助广播分开看。
+**为什么配对广播可能超过 120 秒？** [查询列表](../../../../src/connection.rs#L278-L306)时，`ble::phones(stopped)?` 一旦出错就提前返回，跳过本轮的超时判断和 `host = None`。若配对广播已经启动、蓝牙保持开启且后续查询持续失败，程序可能持有广播对象超过 120 秒。这个时间只在查询成功时检查。以上依据源码推断，未实测持续广播时长；与已配对手机的离线辅助广播分开看。
 
-### 5.2 为什么电脑既访问服务又发送广播？
+#### 5.2 为什么电脑既访问服务又发送广播？
 
-[`Pairing::begin_until`](../../src/ble.rs#L214-L381) 同时管理两个 Windows 对象。虽然结构体名叫 `Pairing`，已配对手机的恢复也会复用它。
+[`Pairing::begin_until`](../../../../src/ble.rs#L214-L381) 同时管理两个 Windows 对象。虽然结构体名叫 `Pairing`，已配对手机的恢复也会复用它。
 
 | 对象 | 发出的信息或提供的能力 | 日志字段 |
 |---|---|---|
@@ -232,24 +235,24 @@ flowchart TD
 
 可以把第二项理解为电脑向附近声明“我希望使用 ANCS”。广播数据没有通知正文，也没有指定某个手机 ID。程序后续只按选定设备建立通知会话。广播启动成功不能证明手机收到了广播。
 
-### 5.3 已配对手机离线时的时序
+#### 5.3 已配对手机离线时的时序
 
-`v0.4.0` 在打开 ANCS 服务后才尝试广播。若服务发现直接失败，执行不到那一步。`v0.5.0` 把它移到 [`active.listen` 之前](../../src/connection.rs#L372-L409)：
+`v0.4.0` 在打开 ANCS 服务后才尝试广播。若服务发现直接失败，执行不到那一步。`v0.5.0` 把它移到 [`active.listen` 之前](../../../../src/connection.rs#L372-L409)：
 
 1. 已打开并验证目标设备，BLE 仍未接通，且当前批次满足冷却条件，尝试 `Pairing::begin_until(false, ...)`。`false` 传给本地服务的 `SetIsDiscoverable`，此时不打开配对向导。它不代表停止发送服务请求广播。
 2. 本地服务请求可连接广播，约 300 ms 后启动服务请求广播。随后最多检查两轮，每轮先等约 500 ms；遇到特定中止、停止或未启动状态时尝试重启相应对象。整个辅助启动有约 4 秒的取消条件，连接已恢复时也会取消。
-3. [`Assist`](../../src/connection.rs#L139-L156) 在多次快速失败之间保留广播对象。即使某次服务发现只持续几毫秒，广播仍有机会继续工作。自尝试开始约 20 秒后、检测到 BLE 已连接、任务取消或对象重建时释放。检查由代码执行点触发，时间不是硬实时保证。
+3. [`Assist`](../../../../src/connection.rs#L139-L156) 在多次快速失败之间保留广播对象。即使某次服务发现只持续几毫秒，广播仍有机会继续工作。自尝试开始约 20 秒后、检测到 BLE 已连接、任务取消或对象重建时释放。检查由代码执行点触发，时间不是硬实时保证。
 4. 同一恢复周期内两次启动尝试至少相隔 25 秒，失败的启动也消耗冷却时间。`Ready` 或新批次重置恢复状态。广播不可用时照常尝试系统连接。
 
 `Pairing::active()` 要求本地服务广播为 `Started` 或 `StartedWithoutAllAdvertisementData`，且服务请求广播为 `Started`。`begin_until` 返回对象只说明初始化流程走完，仍要看两个状态。`Drop` 会注销回调、停止两个广播。
 
 <a id="subscription"></a>
 
-## 6. 从 BLE 接通到“通知已就绪”
+### 6. 从 BLE 接通到“通知已就绪”
 
-### 6.1 四个 UUID 怎样分工
+#### 6.1 四个 UUID 怎样分工
 
-定义在 [`src/ancs.rs`](../../src/ancs.rs#L3-L6)，可直接对照苹果规范。**订阅**的含义是请 iPhone 在特征值变化时主动推送数据。
+定义在 [`src/ancs.rs`](../../../../src/ancs.rs#L3-L6)，可直接对照苹果规范。**订阅**的含义是请 iPhone 在特征值变化时主动推送数据。
 
 | 名称 | UUID | 数据方向与用途 |
 |---|---|---|
@@ -258,12 +261,12 @@ flowchart TD
 | CP · Control Point | `69D1D8F3-45E1-49A8-9821-9BBDFDAAD9D9` | 电脑 → iPhone：按 UID 请求指定属性 |
 | DS · Data Source | `22EAC6E9-24D6-4BB5-BE44-B36ACE7C7BFB` | iPhone → 电脑：返回应用标识、标题和正文分片 |
 
-### 6.2 服务发现、打开、特征查找、订阅
+#### 6.2 服务发现、打开、特征查找、订阅
 
-1. [`Attachment::listen`](../../src/ble.rs#L653-L709) 再次检查配对，按服务 UUID 调用 `GetGattServicesForUuidWithCacheModeAsync`。先检查通信状态，再检查服务数量。`AccessDenied`、`Unreachable` 和其他无结果情况分别处理。
+1. [`Attachment::listen`](../../../../src/ble.rs#L653-L709) 再次检查配对，按服务 UUID 调用 `GetGattServicesForUuidWithCacheModeAsync`。先检查通信状态，再检查服务数量。`AccessDenied`、`Unreachable` 和其他无结果情况分别处理。
 2. 对第一个匹配服务调用 `OpenAsync(SharedReadAndWrite)`。`Success` 和 `AlreadyOpened` 可以继续。`SharingViolation` 表示共享冲突，`AccessDenied` 表示拒绝访问。`Link::from_service` 取得服务对应的会话，支持时请求维持连接。
-3. [`run_link`](../../src/ble.rs#L725-L838) 在要求刷新且设备仍离线时可再查询一次服务。随后读取特征集合，逐个按 UUID 找到 NS、DS、CP，缺少任何一个都会失败。先安装断线和服务变化回调，再订阅数据。
-4. [`Link::register`](../../src/ble.rs#L461-L520) 先注册本地 `ValueChanged` 处理器，再向远端写入 **CCCD**（客户端特征配置描述符）值 `Notify`。前者负责接收回调，后者请求手机开启推送。检查写入结果后该通道才算订阅成功。
+3. [`run_link`](../../../../src/ble.rs#L725-L838) 在要求刷新且设备仍离线时可再查询一次服务。随后读取特征集合，逐个按 UUID 找到 NS、DS、CP，缺少任何一个都会失败。先安装断线和服务变化回调，再订阅数据。
+4. [`Link::register`](../../../../src/ble.rs#L461-L520) 先注册本地 `ValueChanged` 处理器，再向远端写入 **CCCD**（客户端特征配置描述符）值 `Notify`。前者负责接收回调，后者请求手机开启推送。检查写入结果后该通道才算订阅成功。
 
 关键代码如下，省略了中间的界面提示：
 
@@ -284,7 +287,7 @@ emit(Update::Ready(link.describe()));
 
 <a id="notification"></a>
 
-## 7. 跟着一条通知，从字节走到弹窗
+### 7. 跟着一条通知，从字节走到弹窗
 
 ```mermaid
 sequenceDiagram
@@ -306,19 +309,19 @@ sequenceDiagram
     U->>U: 计数，检查静默、权限和显示规则
 ```
 
-要跟读具体字节，打开 [ANCS 协议示例](ancs.md#wire)：从一条合成事件开始，逐步组装请求、解析分片，再回来看下面的显示条件。
+要跟读具体字节，打开 [ANCS 协议示例](../ancs/design.md#wire)：从一条合成事件开始，逐步组装请求、解析分片，再回来看下面的显示条件。
 
-### 7.1 有接收计数却没弹窗，先查哪里
+#### 7.1 有接收计数却没弹窗，先查哪里
 
-[`App::messages`](../../src/main.rs#L390-L405) 收到 `Update::Data` 后先判断静默。普通通知还要经过 [`App::try_display`](../../src/main.rs#L255-L285) 的应用规则、锁屏、弹窗开关和 Windows 通知状态检查。[运行监控](diagnostics.md)按结果计数并汇总耗时。计数增加而没弹窗时先检查这些条件。测试弹窗和 `--ui-test` 使用模拟数据，无法证明蓝牙链路有效。单击[真实微信通知](notifications.md)只操作本地客户端，不向 ANCS 写入通知操作。
+[`App::messages`](../../../../src/main.rs#L390-L405) 收到 `Update::Data` 后先判断静默。普通通知还要经过 [`App::try_display`](../../../../src/main.rs#L255-L285) 的应用规则、锁屏、弹窗开关和 Windows 通知状态检查。[运行监控](../diagnostics/design.md)按结果计数并汇总耗时。计数增加而没弹窗时先检查这些条件。测试弹窗和 `--ui-test` 使用模拟数据，无法证明蓝牙链路有效。单击[真实微信通知](../notifications/design.md)只操作本地客户端，不向 ANCS 写入通知操作。
 
 <a id="recovery"></a>
 
-## 8. 手机离开以后，程序怎样决定下一步
+### 8. 手机离开以后，程序怎样决定下一步
 
-### 8.1 先找到退出监听的原因
+#### 8.1 先找到退出监听的原因
 
-正常收消息时，执行位置在 [`run_link` 的循环](../../src/ble.rs#L804-L909)。它有两类退出路径：批次更换触发 `stop()`；或者本轮连接、订阅、数据流失效，返回 `Err` 交给 `supervise` 处理。
+正常收消息时，执行位置在 [`run_link` 的循环](../../../../src/ble.rs#L804-L909)。它有两类退出路径：批次更换触发 `stop()`；或者本轮连接、订阅、数据流失效，返回 `Err` 交给 `supervise` 处理。
 
 | 信号 | 代码动作 | 维护时要注意 |
 |---|---|---|
@@ -330,7 +333,7 @@ sequenceDiagram
 
 `Raw::Lost` 把断开与服务变化合并了。只看到 `stage=listen reason=other` 时，无法判定具体是哪一个回调。
 
-### 8.2 三种恢复动作，代价不同
+#### 8.2 三种恢复动作，代价不同
 
 | 动作 | 保留什么 | 何时发生 |
 |---|---|---|
@@ -340,9 +343,9 @@ sequenceDiagram
 
 三者都在应用内部完成。用户手动切换 Windows 蓝牙总开关还会影响适配器、系统蓝牙状态和其他蓝牙设备。**本程序不会自动切换总开关，也不会自行解除配对。**
 
-### 8.3 读懂 `supervise` 的两层循环
+#### 8.3 读懂 `supervise` 的两层循环
 
-下面是用于读源码的伪代码，省略错误提示、列表更新和配对细节。对照 [外层初始化](../../src/connection.rs#L217-L261)、[连接与订阅](../../src/connection.rs#L327-L437)、[失败处理](../../src/connection.rs#L438-L510)：
+下面是用于读源码的伪代码，省略错误提示、列表更新和配对细节。对照 [外层初始化](../../../../src/connection.rs#L217-L261)、[连接与订阅](../../../../src/connection.rs#L327-L437)、[失败处理](../../../../src/connection.rs#L438-L510)：
 
 ```text
 外层：取最新的请求和批次号
@@ -360,9 +363,9 @@ sequenceDiagram
         符合计数条件时，更新失败记录
 ```
 
-### 8.4 普通退避、快速检查和提前唤醒
+#### 8.4 普通退避、快速检查和提前唤醒
 
-[`backoff`](../../src/connection.rs#L79-L81) 的参数是**已累计的普通失败次数**，下标从 0 开始：
+[`backoff`](../../../../src/connection.rs#L79-L81) 的参数是**已累计的普通失败次数**，下标从 0 开始：
 
 ```rust
 fn backoff(n: usize) -> u64 {
@@ -377,9 +380,9 @@ fn backoff(n: usize) -> u64 {
 
 **例子：** 手机刚回到桌旁时，上一轮仍在等 15 秒。若 Windows 在第 3 秒接通 BLE，下一次检查就可以提前结束等待。若系统一直报告离线，程序无法直接知道人已经回来了，只能继续尝试。当前没有专门的手机距离传感器、附近广播扫描器或 `Radio.StateChanged` 监听器。
 
-### 8.5 什么时候重新发现服务，什么时候重建对象
+#### 8.5 什么时候重新发现服务，什么时候重建对象
 
-[`Recovery`](../../src/connection.rs#L97-L137) 有四个字段。修改策略前先看每个字段何时更新：
+[`Recovery`](../../../../src/connection.rs#L97-L137) 有四个字段。修改策略前先看每个字段何时更新：
 
 | 字段 | 写入时机 | 用途 |
 |---|---|---|
@@ -402,29 +405,29 @@ fn fresh_discovery(&mut self, reopened: bool, online: bool) -> bool {
 
 定期重建要求 `failures >= 3` **且**距离 `failed_since` 至少 60 秒，在下一轮复用检查时执行。成功重开后重新计时，仍保留失败次数和退避。它不是每分钟固定执行的定时器。`0x80000013` 等对象关闭情况还有独立的立即释放路径。
 
-> **界面状态对照**：[`Status::Offline`](../../src/main.rs#L94-L108) 是“未连接”，`Connecting` 是“连接中”，`Linked` 和 `Connected` 都显示“已连接”。区分后二者要看副标题。`Message::Retry` 按 BLE 在线标志进入 `Linked` 或 `Offline`；`Update::Ready` 才切换到 `Connected`。复用检查决定重建时另用 `try_send` 通知监控，不等待回执。
+> **界面状态对照**：[`Status::Offline`](../../../../src/main.rs#L94-L108) 是“未连接”，`Connecting` 是“连接中”，`Linked` 和 `Connected` 都显示“已连接”。区分后二者要看副标题。`Message::Retry` 按 BLE 在线标志进入 `Linked` 或 `Offline`；`Update::Ready` 才切换到 `Connected`。复用检查决定重建时另用 `try_send` 通知监控，不等待回执。
 
 <a id="lifetime"></a>
 
-## 9. 时间、队列与 Rust 资源生命周期
+### 9. 时间、队列与 Rust 资源生命周期
 
-### 9.1 避免 Windows 请求无限等待
+#### 9.1 避免 Windows 请求无限等待
 
-[`timed`](../../src/ble.rs#L21-L45) 把 WinRT 异步操作封装成可取消的等待：`op.when` 注册完成回调，结果通过容量为 1 的通道返回。后台用 `recv_timeout(100 ms)` 等待，操作完成可立即唤醒；每轮检查是否换了任务或超时。超时或取消时调用 `op.Cancel()`，这个请求只能尽力取消。上层还要检查批次号，防止迟到结果影响新任务。
+[`timed`](../../../../src/ble.rs#L21-L45) 把 WinRT 异步操作封装成可取消的等待：`op.when` 注册完成回调，结果通过容量为 1 的通道返回。后台用 `recv_timeout(100 ms)` 等待，操作完成可立即唤醒；每轮检查是否换了任务或超时。超时或取消时调用 `op.Cancel()`，这个请求只能尽力取消。上层还要检查批次号，防止迟到结果影响新任务。
 
 | 步骤 | 当前单次等待限制 | 位置 |
 |---|---:|---|
-| 获取默认适配器、获取无线电对象 | 各 4 秒 | [`radio_on`](../../src/ble.rs#L172-L176) |
-| 枚举 BLE 列表、枚举已登记服务 | 各 5 秒；枚举中打开单个候选对象各 3 秒 | [`phones`](../../src/ble.rs#L80-L170) |
-| 按已知 ID 打开、创建保留会话 | 分别 5、4 秒 | [`open_observed`](../../src/ble.rs#L558-L633) |
-| 首次查询 ANCS、打开服务 | 分别 12、6 秒 | [`Attachment::listen`](../../src/ble.rs#L653-L709) |
-| 条件性再次查询服务、查询特征 | 各 10 秒 | [`run_link`](../../src/ble.rs#L725-L795) |
-| 写 DS、NS 的 CCCD | 各 8 秒 | [`Link::register`](../../src/ble.rs#L461-L520) |
-| CP 写请求、等待属性响应 | 写操作 4 秒；响应检查从提交请求时开始计约 4 秒 | [`run_link` 尾部](../../src/ble.rs#L888-L908) |
+| 获取默认适配器、获取无线电对象 | 各 4 秒 | [`radio_on`](../../../../src/ble.rs#L172-L176) |
+| 枚举 BLE 列表、枚举已登记服务 | 各 5 秒；枚举中打开单个候选对象各 3 秒 | [`phones`](../../../../src/ble.rs#L80-L170) |
+| 按已知 ID 打开、创建保留会话 | 分别 5、4 秒 | [`open_observed`](../../../../src/ble.rs#L558-L633) |
+| 首次查询 ANCS、打开服务 | 分别 12、6 秒 | [`Attachment::listen`](../../../../src/ble.rs#L653-L709) |
+| 条件性再次查询服务、查询特征 | 各 10 秒 | [`run_link`](../../../../src/ble.rs#L725-L795) |
+| 写 DS、NS 的 CCCD | 各 8 秒 | [`Link::register`](../../../../src/ble.rs#L461-L520) |
+| CP 写请求、等待属性响应 | 写操作 4 秒；响应检查从提交请求时开始计约 4 秒 | [`run_link` 尾部](../../../../src/ble.rs#L888-L908) |
 
 这些是不同操作的等待预算，有的分支互斥，有的计时重叠，不能简单相加得出一次重连的固定耗时。策略计时用单调时钟 `Instant`，日志时间用系统时钟 `SystemTime`。系统校时会影响跨日志时间差。
 
-### 9.2 为什么有两条消息队列
+#### 9.2 为什么有两条消息队列
 
 | 通道或缓冲区 | 容量与行为 | 设计考虑 |
 |---|---|---|
@@ -434,25 +437,25 @@ fn fresh_discovery(&mut self, reopened: bool, online: bool) -> bool {
 
 设备的连接状态回调和 `Raw::Lost` 都使用非阻塞发送，失败时可能没有单独的事件记录。空闲时的状态复核能补充部分漏报。维持连接也不等于定期验证 ANCS 一定能送达；若系统一直报告在线、没有服务变化也没有新事件，当前实现不会主动制造测试通知。
 
-### 9.3 谁拥有资源，什么时候释放
+#### 9.3 谁拥有资源，什么时候释放
 
 | 对象 | 存活范围 | 释放时的关键动作 |
 |---|---|---|
 | `Control` | UI 与后台共享，跨批次 | `Arc` 管理共享所有权；锁保护请求，原子计数器让后台快速检查取消 |
-| [`Attachment`](../../src/ble.rs#L711-L723) | 一个目标，可跨多次订阅 | 移除设备、会话状态处理器，尝试 `SetMaintainConnection(false)`，释放持有的引用 |
-| [`Link`](../../src/ble.rs#L402-L445) | 一次服务访问和监听 | 移除各特征 `ValueChanged`、断线和服务变化处理器；释放 COM 引用，避免主动 `Close()` 破坏仍被共用的对象 |
+| [`Attachment`](../../../../src/ble.rs#L711-L723) | 一个目标，可跨多次订阅 | 移除设备、会话状态处理器，尝试 `SetMaintainConnection(false)`，释放持有的引用 |
+| [`Link`](../../../../src/ble.rs#L402-L445) | 一次服务访问和监听 | 移除各特征 `ValueChanged`、断线和服务变化处理器；释放 COM 引用，避免主动 `Close()` 破坏仍被共用的对象 |
 | `Engine` | 一次成功订阅后的消息流 | 离开循环时丢弃待处理 UID、历史抑制集合和未完成分片 |
-| [`Pairing`](../../src/ble.rs#L372-L381) | 用户配对窗口或一次辅助广播窗口 | 停止本地服务广播和服务请求发布，注销处理器 |
+| [`Pairing`](../../../../src/ble.rs#L372-L381) | 用户配对窗口或一次辅助广播窗口 | 停止本地服务广播和服务请求发布，注销处理器 |
 
 例如 `attachment = None` 会丢弃原先的 `Some(Attachment)`，Rust 自动调用 `Drop` 做清理。`Assist` 使用 `Cell<Option<...>>`，使同一连接线程内的检查闭包能临时取出广播对象，决定继续保留还是释放。`Cell` 不承担线程间同步。
 
 <a id="diagnosis"></a>
 
-## 10. 用日志定位故障，避免把人工恢复算成自动恢复
+### 10. 用日志定位故障，避免把人工恢复算成自动恢复
 
-### 10.1 如何记录和读取
+#### 10.1 如何记录和读取
 
-程序按启动参数启用 [`Trace`](../../src/connection.rs#L158-L184)。若已经带参数运行，只需读取现有文件。主程序使用[单实例互斥量](../../src/main.rs#L947-L955)，再次双击通常只唤起原窗口，无法给已有进程补加启动参数。**正在做长期测试时不要为查看日志重启程序。**
+程序按启动参数启用 [`Trace`](../../../../src/connection.rs#L158-L184)。若已经带参数运行，只需读取现有文件。主程序使用[单实例互斥量](../../../../src/main.rs#L947-L955)，再次双击通常只唤起原窗口，无法给已有进程补加启动参数。**正在做长期测试时不要为查看日志重启程序。**
 
 ```powershell
 # 仅在托盘中已退出旧实例、准备开始新一轮测试时运行
@@ -475,7 +478,7 @@ Get-Content -LiteralPath $log -Tail 30 | ForEach-Object {
 
 日志只写固定事件、状态、时间、失败类别和部分错误码。维护时不要附加原始消息、应用标识、联系人、手机名、设备 ID、地址或未经筛选的错误字符串。`last-device.txt` 另含设备 ID，分享诊断材料时不要打包整个设置目录。
 
-### 10.2 看到一行日志，应该怎样解释
+#### 10.2 看到一行日志，应该怎样解释
 
 | 日志 | 可以确认 | 不能据此确认 |
 |---|---|---|
@@ -490,11 +493,11 @@ Get-Content -LiteralPath $log -Tail 30 | ForEach-Object {
 
 `stage` 只分 `radio`、`enumerate`、`open`、`discover`、`listen`。`discover` 一直覆盖到 `Ready` 之前，**也包括查特征和写订阅**。`reason` 优先记录可取得的 Windows 错误码，其他错误由部分中文文本匹配成 `unreachable`、`service-missing`、`timeout`、`denied`、`sharing` 或 `other`。`service-missing` 也可能是其他未单列的 GATT 查询异常。`other` 表示分类信息不足。
 
-### 10.3 真实案例
+#### 10.3 真实案例
 
-[BLE-001：长时间离线后需要人工恢复](../troubleshooting/bluetooth.md)保留两段实测日志、时间计算和证据边界。
+[BLE-001：长时间离线后需要人工恢复](#ble-001)保留两段实测日志、时间计算和证据边界。
 
-### 10.4 现场排查顺序
+#### 10.4 现场排查顺序
 
 | 现象 | 优先检查 | 下一步取证 |
 |---|---|---|
@@ -507,9 +510,9 @@ Get-Content -LiteralPath $log -Tail 30 | ForEach-Object {
 
 <a id="testing"></a>
 
-## 11. 修改后怎样验证
+### 11. 修改后怎样验证
 
-### 11.1 第一层：离线测试，适合长期验证期间使用
+#### 11.1 第一层：离线测试，适合长期验证期间使用
 
 以下命令在项目根目录运行。标准 Rust 环境用 `cargo`；使用本项目的便携工具链时可用 `./build.ps1 test`。`replay` 需要已有探针 EXE。
 
@@ -519,11 +522,11 @@ cargo clippy --locked --all-targets -- -D warnings
 .\dist\ancs-probe.exe replay --count 100
 ```
 
-[`connection.rs` 单元测试](../../src/connection.rs#L513-L599)覆盖设备选择、重建阈值、冷却、返回强制刷新与取消；[`ancs.rs` 测试](../../src/ancs.rs#L191)覆盖分片、UTF-8、错误 UID、移除与突发队列。`replay` 使用合成数据，只验证解析器。它们都没有模拟真实无线干扰、驱动故障或 iPhone 返回。
+[`connection.rs` 单元测试](../../../../src/connection.rs#L513-L599)覆盖设备选择、重建阈值、冷却、返回强制刷新与取消；[`ancs.rs` 测试](../../../../src/ancs.rs#L191)覆盖分片、UTF-8、错误 UID、移除与突发队列。`replay` 使用合成数据，只验证解析器。它们都没有模拟真实无线干扰、驱动故障或 iPhone 返回。
 
-### 11.2 第二层：独立探针与桌面端真机验证
+#### 11.2 第二层：独立探针与桌面端真机验证
 
-**先结束长期验证并保存日志，从托盘退出主程序。** 以下命令按目的单独选择。不要同时运行主程序和主动蓝牙探针，以免改变服务占用和连接状态。运行旧 `dist` 文件前确认它来自要测试的源码；构建方法见[使用指南](../guide.zh-CN.md#从源码构建)。
+**先结束长期验证并保存日志，从托盘退出主程序。** 以下命令按目的单独选择。不要同时运行主程序和主动蓝牙探针，以免改变服务占用和连接状态。运行旧 `dist` 文件前确认它来自要测试的源码；构建方法见[使用指南](../../../../user-guide/guide.zh-CN.md#从源码构建)。
 
 | 命令 | 验证范围 |
 |---|---|
@@ -532,13 +535,13 @@ cargo clippy --locked --all-targets -- -D warnings
 | `.\dist\ancs-probe.exe connect --refresh` | 从已登记的 ANCS 服务出发，走探针的 `ble::listen`，请求刷新。与桌面端入口不同 |
 | `.\dist\ancs-probe.exe listen --seconds 60` | 在独立会话中等一条或多条真实新通知，输出计时 |
 | `cargo test --locked --bin PulseBridge hardware_resubscribe -- --ignored --nocapture` | 需已保存且在附近的手机；复用同一个 `Attachment`，按刷新、缓存、刷新顺序订阅三次 |
-| `python tools/reconnect_test.py` | [真机 UI 脚本](../../tools/reconnect_test.py)：两次启动、模拟唤醒消息、连续重连，检查主窗口连接指示和诊断窗口标题的就绪状态，并比对已存设备。已移除 CI、MTU 文案检查。模拟消息不能代替真实休眠 |
+| `python tools/reconnect_test.py` | [真机 UI 脚本](../../../../tools/reconnect_test.py)：两次启动、模拟唤醒消息、连续重连，检查主窗口连接指示和诊断窗口标题的就绪状态，并比对已存设备。已移除 CI、MTU 文案检查。模拟消息不能代替真实休眠 |
 
 多台设备时注意 `--device N` 从 1 开始，`--direct` 用候选手机列表，其他连接命令用已登记服务列表，两个编号不保证对应。`devices` 会显示系统设备名称，公开输出前需脱敏。
 
 `benchmark` 中 `queue_ms` 从 NS 回调量到请求提交，`first_ds_ms` 从提交量到首个 DS 回调，`ns_to_preview_ms` 从 NS 回调量到摘要生成。最后一项包含前面的处理时间，不能再相加。它们都不含 iOS 派发、首次无线传输和界面实际绘制时间。
 
-### 11.3 第三层：真实离开与返回
+#### 11.3 第三层：真实离开与返回
 
 建议把一次试验分成两个阶段：先观察无人干预恢复，再决定是否手动处理。以下是可复现的测试约定，不是程序保证的时间。
 
@@ -564,9 +567,9 @@ cargo clippy --locked --all-targets -- -D warnings
 
 <a id="maintenance"></a>
 
-## 12. 后续修改指南
+### 12. 后续修改指南
 
-### 12.1 按需求找到最小改动范围
+#### 12.1 按需求找到最小改动范围
 
 | 想修改的行为 | 先看这里 | 必做回归 |
 |---|---|---|
@@ -578,11 +581,11 @@ cargo clippy --locked --all-targets -- -D warnings
 | 请求更多属性或修改长度 | `ATTRIBUTES`、`request`、`Engine::push` | 请求字节与响应顺序一致，覆盖最大长度、分片和多字节字符 |
 | 状态提示或隐私规则 | `App::messages`、`App::display`、`apps::Rules` | 区分 Linked 和 Ready；静默、锁屏、关闭弹窗和移除事件 |
 
-### 12.2 技术演进
+#### 12.2 技术演进
 
-`0.4.1-dev.1` 将已知设备的访问与列表刷新分开、提前辅助广播，并按失败次数与持续时间重建会话。待验证的优化见[提案 0001](../proposals/0001-bluetooth-recovery.md)。
+`0.4.1-dev.1` 将已知设备的访问与列表刷新分开、提前辅助广播，并按失败次数与持续时间重建会话。待验证的优化见[提案 0001](#recovery-proposal)。
 
-### 12.3 提交修改前检查
+#### 12.3 提交修改前检查
 
 - [ ] 配对、设备选择和通知授权仍由用户控制。没有自动切换系统蓝牙、解除配对或改连其他手机。
 - [ ] 旧批次可取消，事件处理器能释放；同一目标没有两条并行订阅循环。
@@ -593,11 +596,82 @@ cargo clippy --locked --all-targets -- -D warnings
 
 <a id="references"></a>
 
-## 13. 官方资料与项目入口
+### 13. 官方资料与项目入口
 
 - [Apple ANCS 规范](https://developer.apple.com/library/archive/documentation/CoreBluetooth/Reference/AppleNotificationCenterServiceSpecification/Specification/Specification.html)：先读 Notification Source、Control Point、Data Source，再看会话和错误码。
 - [Microsoft：GATT 客户端](https://learn.microsoft.com/windows/uwp/devices-sensors/gatt-client)：设备对象、服务发现、写入与值变化通知。
 - [Microsoft：GattSession.MaintainConnection](https://learn.microsoft.com/uwp/api/windows.devices.bluetooth.genericattributeprofile.gattsession.maintainconnection)：系统保持连接请求的语义。
 - [Microsoft：BluetoothLEDevice.ConnectionStatusChanged](https://learn.microsoft.com/uwp/api/windows.devices.bluetooth.bluetoothledevice.connectionstatuschanged) 与 [GattServicesChanged](https://learn.microsoft.com/uwp/api/windows.devices.bluetooth.bluetoothledevice.gattserviceschanged)：连接变化与服务变化的区别。
 - [Microsoft：GATT 服务端](https://learn.microsoft.com/windows/uwp/devices-sensors/gatt-server) 和 [BLE 广播](https://learn.microsoft.com/windows/uwp/devices-sensors/ble-beacon)：本地服务和发布器使用的 Windows API。官方示例的语言与应用模型可能不同，Rust 调用以本项目绑定为准。
-- [中文使用指南](../guide.zh-CN.md) · [中文 README](../README.zh-CN.md) · [真机重连脚本](../../tools/reconnect_test.py) · [构建脚本](../../build.ps1)
+- [中文使用指南](../../../../user-guide/guide.zh-CN.md) · [中文 README](../../../../user-guide/README.zh-CN.md) · [真机重连脚本](../../../../tools/reconnect_test.py) · [构建脚本](../../../../build.ps1)
+
+<a id="ble-001"></a>
+
+## BLE-001 长时间离线后需要人工恢复
+
+状态：未解决 · 2026-12-25 · `0.4.1-dev.1` · Windows 11 x64 / Realtek Bluetooth Adapter。[日志说明](#diagnosis) · [验证步骤](#testing) · [候选方案](#recovery-proposal)
+
+### 实测：长时间不可达，手动开关 Windows 蓝牙后恢复
+
+以下是开发版同一次运行的节选，时间已换算为本地时间。启动时手机已不可达，不能据此推断用户离开的确切时刻。手动重连和在手机上点电脑名称均未恢复。642 次辅助广播的起止采样均为 `GATT=Created solicitation=Started error=0`，不能据此认定空中广播失败或归因于驱动。
+
+```text
+13:12:31.393 start 0.4.1-dev.1
+13:12:31.402 open by-id
+13:12:33.181 GATT=Created solicitation=Started error=0
+13:12:33.181 discover fresh=true ble=false retries=0
+13:12:33.185 picker background
+13:12:33.185 retry stage=discover ble=false delay=1s reason=unreachable
+... 省略重复尝试 ...
+18:54:16.812 rebuild attachment
+18:54:16.815 open by-id
+18:54:16.848 discover fresh=true ble=true retries=1287
+18:54:17.093 retry stage=discover ble=false delay=15s reason=unreachable
+18:54:23.126 discover fresh=true ble=true retries=1288
+18:54:25.888 ready DS+NS
+```
+
+**可以得出三个结论：**
+
+1. 已知设备直接打开路径确实生效。这次运行到第二次就绪的统计中，有 1,294 条 `discover`、0 次前台枚举、1 次后台刷新请求。`discover` 统计的是订阅尝试入口，单轮内部可能发出多个 Windows 请求。
+2. `18:54:17.093` 计划等 15 秒，约 6.03 秒后就开始下一轮，符合提前结束等待的路径。从最后一次 `ble=true` 的发现记录到 `Ready` 用时 **2.762 秒**。这段时间不包括手机返回至系统接通所花的时间。
+3. 实测人员确认仍需手动重启 Windows 蓝牙。因此本次记为**人工干预后恢复**。即使日志没有 `radio` 关闭记录，用户也可能在两次检查之间完成开关。仅凭这些日志无法判定是驱动、Windows 会话、广播调度还是手机侧行为所致。
+
+同一次运行还有另一个故障，值得分开看：
+
+```text
+19:00:22.674 retry stage=listen ble=false delay=1s reason=other
+19:00:25.156 discover fresh=true ble=true retries=0
+19:00:26.774 retry stage=discover ble=true delay=1s reason=service-missing
+19:00:27.781 retry stage=discover ble=true delay=2s reason=service-missing
+19:00:29.860 retry stage=discover ble=true delay=4s reason=service-missing
+19:00:33.876 retry stage=discover ble=true delay=8s reason=service-missing
+19:00:42.656 ready DS+NS
+```
+
+这次从监听失败至再次就绪为 **19.982 秒**。后四次失败时 `ble=true`，排查重点应放在服务查询结果、授权和缓存。只有在补充实验后，才能判断缩短这类错误的退避是否有效。这个改动无法直接解决长时间 `ble=false` 的故障。
+
+<a id="recovery-proposal"></a>
+
+## 提案 0001：区分 BLE 离线与服务暂缺
+
+状态：草案，尚未实施。实测依据：[BLE-001](#ble-001)。
+
+### 只优化“已连接但服务暂缺”的重试
+
+先用 BLE-001 第二段日志回答：为什么把全局 `backoff` 改成每秒一次，可能造成副作用？因为手机真正离线时也会频繁唤醒、访问 GATT，长时间离线的开销随之增加。
+
+推荐的修改顺序：
+
+1. 先让 `ble.rs` 区分“查询成功但服务数为零”和“查询返回通信错误”，保留原始状态码。当前 `service-missing` 覆盖范围太宽，直接拿它调度容易误判。
+2. 在 `connection.rs` 中将重试决策抽成可单测的纯函数，输入包含失败类型、BLE 是否在线、连续失败次数和本轮是否已就绪。先用测试固定当前行为，再改一个分支。
+3. 只对明确在线且查询成功但暂时无服务的情况，试验有限次数的短等待，达到上限后恢复普通退避。权限被拒、服务被占用、手机离线各自保留原有处理。优先采用结构化错误类型，避免根据中文文案控制调度。
+4. 用相同硬件记录改动前后的成功率、等待时长、每小时发现和重建次数。把 `ble=false` 持续不可达的案例单独跟踪。
+
+### 长时间离线问题下一步需要什么证据
+
+现有日志缺少无线电状态变化时间、设备与会话状态变化的独立时间线，也无法区分 DS 和 NS 写入失败。后续可按优先级补充：
+
+1. 记录 `Radio.StateChanged`、`ConnectionStatusChanged`、`SessionStatusChanged` 的状态与时间，区分手动重连、系统唤醒和自动重试。保留定期查询兜底。
+2. 将 `discover` 拆分为服务查询、打开、特征查询、订阅 DS、订阅 NS。记录耗时、返回状态、服务数量、缓存模式；用进程内批次号和尝试序号串联，不写真实设备 ID。
+3. 记录辅助服务与服务请求广播各自的状态变化，区分主动停止、系统中止和启动被取消。用相同环境比较开启和关闭辅助广播的结果，避免把时间上的先后当成因果关系。

@@ -20,7 +20,7 @@ New-Item -ItemType Directory -Force dist | Out-Null
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else {'target'}
 Copy-Item "$target\release\PulseBridge.exe","$target\release\ancs-probe.exe" dist -Force
 # Ship the complete offline guide and the license of the distributed application.
-Copy-Item docs\guide.zh-CN.md dist\README.md -Force
+Copy-Item user-guide\guide.zh-CN.md dist\README.md -Force
 Copy-Item LICENSE-MIT dist\LICENSE -Force
 & .\tools\embed-icon.ps1 -Exe dist\PulseBridge.exe -Icon src\assets\PulseBridge.ico
 Compress-Archive -Path dist\PulseBridge.exe,dist\ancs-probe.exe,dist\README.md,dist\LICENSE -DestinationPath PulseBridge-Windows-x64.zip -Force
