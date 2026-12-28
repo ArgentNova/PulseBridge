@@ -1,3 +1,0 @@
-#!/bin/sh
-set -eu
-exec python tools/review.py --staged

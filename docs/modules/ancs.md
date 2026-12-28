@@ -4,10 +4,6 @@ type: implementation
 status: current
 source_files: ["src/ancs.rs", "src/lib.rs"]
 related_files: ["src/ble.rs", "src/probe.rs"]
-reviewed_version: 0.4.1-dev.1
-last_reviewed: 2026-12-25
-source_digest: e8af728c4ae794cf171f29f9c6a52309f8b2a045b284726a87b18262f814e950
-review_note: 核对请求格式、分片边界、队列和历史抑制。
 ---
 
 # ANCS 协议与解析

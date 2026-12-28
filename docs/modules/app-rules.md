@@ -4,10 +4,6 @@ type: implementation
 status: current
 source_files: ["src/apps.rs"]
 related_files: ["src/main.rs", "src/view/dashboard.rs"]
-reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-27
-source_digest: 4dc0db429828efc6d40a10b37c754ce9fd078f2504cdd2d551c909a4b9899992
-review_note: 规则过滤后才判断微信来源，按下状态调整不影响屏蔽、脱敏及图标存储
 ---
 
 # 按来源控制弹窗

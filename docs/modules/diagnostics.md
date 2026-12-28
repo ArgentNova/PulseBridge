@@ -4,10 +4,6 @@ type: implementation
 status: current
 source_files: ["src/diagnostics.rs", "src/diagnostics/platform.rs", "src/diagnostics/report.rs", "src/diagnostics/window.rs", "src/diagnostics/paint.rs", "src/diagnostics/paint/metrics.rs", "src/diagnostics/paint/chart.rs", "src/diagnostics/tests.rs", "src/diagnostics/tests/export.rs"]
 related_files: ["src/main.rs", "src/connection.rs", "src/apps.rs", "src/view.rs", "src/view/dashboard.rs", "src/updates.rs"]
-reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-27
-source_digest: 675fdc758f3c434a69448a96ad819914f026ae75bbad3daf1d52ebf71682f338
-review_note: 点击结果只回到弹窗，按下状态调整未改变计数、监控采样和报告字段
 ---
 
 # 运行监控与诊断

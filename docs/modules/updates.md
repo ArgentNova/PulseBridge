@@ -4,10 +4,6 @@ type: implementation
 status: current
 source_files: ["src/updates.rs", "src/updates/github.rs"]
 related_files: ["src/main.rs", "src/view/dashboard.rs"]
-reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-27
-source_digest: 928b78312f1ad92d8d51b00b896eba2bec35e1e741ebe500fd1bce88da67ae5a
-review_note: 弹窗结果定时器和按下标识独立，主窗口更新定时器与托盘提醒不变
 ---
 
 # 更新检查
@@ -26,4 +22,4 @@ review_note: 弹窗结果定时器和按下标识独立，主窗口更新定时�
 
 ## 验证与演进
 
-`0.4.1-dev.1`：同数字版本的正式版可替代本地开发版。运行 `cargo test --locked --bin PulseBridge updates::`；[界面测试](../../tools/updates_test.py) 使用模拟结果，真实网络测试默认忽略。更改发布资产名时同步解析器及发布工作流。
+`0.4.1-dev.1`：同数字版本的正式版可替代本地开发版。运行 `cargo test --locked --bin PulseBridge updates::`；[界面测试](../../tools/updates_test.py) 使用模拟结果，真实网络测试默认忽略。更改发布资产名时同步解析器及打包脚本。

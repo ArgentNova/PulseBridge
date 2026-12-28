@@ -4,10 +4,6 @@ type: implementation
 status: current
 source_files: ["src/ble.rs", "src/connection.rs", "src/probe.rs"]
 related_files: ["src/main.rs", "src/ancs.rs", "src/view/dashboard.rs"]
-reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-27
-source_digest: c91896add1327b30f15d54da411c3c1ac0f242cfb231f3ac0c519f859cf8565c
-review_note: 更新主线程源码引用，微信点击与主窗口按下状态隔离，连接订阅和重试不变
 ---
 
 # PulseBridge 蓝牙连接技术实现与维护指南

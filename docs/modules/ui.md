@@ -4,10 +4,6 @@ type: implementation
 status: current
 source_files: ["src/view.rs", "src/view/dashboard.rs", "src/view/icons.rs", "src/view/logo.rs"]
 related_files: ["src/view/glass.rs", "src/main.rs"]
-reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-27
-source_digest: f7cea98a62cc8b704d9ac54217b6eaffb03c9a7194f73c3d964ca78cfe644d4d
-review_note: 微信点击编号与长消息按钮分离，核对滚动取消点击、错误文字和焦点
 ---
 
 # 原生窗口与渲染

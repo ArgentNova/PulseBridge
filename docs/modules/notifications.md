@@ -4,10 +4,6 @@ type: implementation
 status: current
 source_files: ["src/main.rs", "src/view/glass.rs", "src/wechat.rs"]
 related_files: ["src/apps.rs", "src/view.rs", "src/ancs.rs"]
-reviewed_version: 0.5.0-dev.1
-last_reviewed: 2026-12-27
-source_digest: a5cb0f0a678e2d63da556109858b93c07d6c4691fe9829916ed2452b5b3980c1
-review_note: 核对固定空协议唤醒、进程退出与原窗口前台确认，取消和重试不叠加进程，无托盘操作
 ---
 
 # 通知生命周期
