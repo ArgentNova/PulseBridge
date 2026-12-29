@@ -1,7 +1,9 @@
+pub mod ams;
+
 use crate::ancs::*;
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender},
         Arc,
     },
@@ -383,6 +385,7 @@ impl Drop for Pairing {
 pub enum Update {
     Status(String),
     Ready(String),
+    ServicesChanged,
     Remove(u32),
     Data {
         preview: Preview,
@@ -397,6 +400,35 @@ enum Raw {
     Ns(Instant, Vec<u8>),
     Ds(Instant, Vec<u8>),
     Lost,
+    ServicesChanged,
+}
+
+fn same_handles(
+    old_service: u16,
+    new_service: u16,
+    expected: [(GUID, u16); 3],
+    found: &[(GUID, u16)],
+) -> bool {
+    old_service == new_service && expected.iter().all(|pair| found.contains(pair))
+}
+
+// Never query the cache between an ANCS request and its last response fragment.
+fn refresh_due(
+    pending: &mut bool,
+    in_flight: Option<Duration>,
+    check: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    if in_flight.is_some_and(|age| age > Duration::from_secs(4)) {
+        return Err("属性响应超时，将重新订阅".into());
+    }
+    if !*pending || in_flight.is_some() {
+        return Ok(false);
+    }
+    if !check().unwrap_or(false) {
+        return Err("通知服务已变化".into());
+    }
+    *pending = false;
+    Ok(true)
 }
 
 struct Link {
@@ -423,6 +455,48 @@ impl Drop for Link {
     }
 }
 impl Link {
+    // Windows reports changes for the entire device, including optional services.
+    // Keep the notification stream only when the cache still identifies the same ANCS.
+    fn same_ancs(
+        &self,
+        expected: [&GattCharacteristic; 3],
+        stop: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let found = timed(
+            self.dev.GetGattServicesForUuidWithCacheModeAsync(
+                GUID::from_u128(SERVICE),
+                BluetoothCacheMode::Cached,
+            )?,
+            1,
+            &stop,
+        )?;
+        if found.Status()? != GattCommunicationStatus::Success || found.Services()?.Size()? != 1 {
+            return Ok(false);
+        }
+        let svc = found.Services()?.GetAt(0)?;
+        let found = timed(
+            svc.GetCharacteristicsWithCacheModeAsync(BluetoothCacheMode::Cached)?,
+            1,
+            stop,
+        )?;
+        if found.Status()? != GattCommunicationStatus::Success {
+            return Ok(false);
+        }
+        let chars = found.Characteristics()?;
+        let identity =
+            |c: &GattCharacteristic| -> Result<_> { Ok((c.Uuid()?, c.AttributeHandle()?)) };
+        let [ns, ds, cp] = expected;
+        let mut cached = Vec::new();
+        for i in 0..chars.Size()? {
+            cached.push(identity(&chars.GetAt(i)?)?);
+        }
+        Ok(same_handles(
+            self.svc.AttributeHandle()?,
+            svc.AttributeHandle()?,
+            [identity(ns)?, identity(ds)?, identity(cp)?],
+            &cached,
+        ))
+    }
     fn open(info: &DeviceInformation) -> Result<Self> {
         let svc = timed(GattDeviceService::FromIdAsync(&info.Id()?)?, 6, || false)
             .map_err(|_| "ANCS 无法打开，请确认设备已配对并授权")?;
@@ -550,6 +624,7 @@ pub struct Attachment {
     keep: Option<GattSession>,
     connection_token: Option<i64>,
     session_token: Option<i64>,
+    disconnects: Arc<AtomicUsize>,
 }
 impl Attachment {
     pub fn open(phone: &Phone, stop: impl Fn() -> bool) -> Result<Self> {
@@ -584,11 +659,18 @@ impl Attachment {
         let observed = phone.clone();
         let notify = Arc::new(move |online| notify(&observed, online));
         let changed = notify.clone();
+        // Invalidate queued media actions in the callback, even if the link is
+        // already back by the time the notification worker handles Raw::Lost.
+        let disconnects = Arc::new(AtomicUsize::new(0));
+        let losses = disconnects.clone();
         let connection_token = dev.ConnectionStatusChanged(&TypedEventHandler::<
             BluetoothLEDevice,
             windows::core::IInspectable,
         >::new(move |d, _| {
             if let Some(status) = d.as_ref().and_then(|d| d.ConnectionStatus().ok()) {
+                if status != BluetoothConnectionStatus::Connected {
+                    losses.fetch_add(1, Ordering::Release);
+                }
                 changed(status == BluetoothConnectionStatus::Connected);
             }
             Ok(())
@@ -629,6 +711,7 @@ impl Attachment {
             keep,
             connection_token: Some(connection_token),
             session_token,
+            disconnects,
         })
     }
     pub fn matches_id(&self, id: &str) -> bool {
@@ -804,22 +887,27 @@ fn run_link(
     let (tx, rx) = mpsc::sync_channel(256);
     let overflow = Arc::new(AtomicBool::new(false));
     let disconnected = tx.clone();
+    let lost_overflow = overflow.clone();
     link.connection = Some(link.dev.ConnectionStatusChanged(&TypedEventHandler::<
         BluetoothLEDevice,
         windows::core::IInspectable,
     >::new(move |dev, _| {
         if dev.as_ref().and_then(|d| d.ConnectionStatus().ok())
             != Some(BluetoothConnectionStatus::Connected)
+            && disconnected.try_send(Raw::Lost).is_err()
         {
-            let _ = disconnected.try_send(Raw::Lost);
+            lost_overflow.store(true, Ordering::Release);
         }
         Ok(())
     }))?);
     let changed = tx.clone();
+    let changed_overflow = overflow.clone();
     link.services = Some(
         link.dev
             .GattServicesChanged(&TypedEventHandler::new(move |_, _| {
-                let _ = changed.try_send(Raw::Lost);
+                if changed.try_send(Raw::ServicesChanged).is_err() {
+                    changed_overflow.store(true, Ordering::Release);
+                }
                 Ok(())
             }))?,
     );
@@ -840,6 +928,7 @@ fn run_link(
     let mut sent = None;
     let mut first = None;
     let mut closed_since = None;
+    let mut services_changed = false;
     while !stop() {
         if overflow.load(Ordering::Acquire) {
             return Err("回调积压，重建会话".into());
@@ -848,6 +937,7 @@ fn run_link(
             Ok(Raw::Lost) | Err(RecvTimeoutError::Disconnected) => {
                 return Err("连接或服务已变化".into())
             }
+            Ok(Raw::ServicesChanged) => services_changed = true,
             Ok(Raw::Ns(t, b)) => {
                 if let Some(id) = engine.event(&b, t)? {
                     emit(Update::Remove(id));
@@ -885,8 +975,10 @@ fn run_link(
                 }
             }
         }
-        if sent.is_some_and(|s| s.elapsed() > Duration::from_secs(4)) {
-            return Err("属性响应超时，将重新订阅".into());
+        if refresh_due(&mut services_changed, sent.map(|s| s.elapsed()), || {
+            link.same_ancs([&ns, &ds, &cp], &stop)
+        })? {
+            emit(Update::ServicesChanged);
         }
         if let Some(e) = engine.start() {
             let req = buffer(&request(e.uid))?;
@@ -911,4 +1003,47 @@ fn run_link(
 }
 fn ms(end: Instant, start: Instant) -> f64 {
     end.saturating_duration_since(start).as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ancs_requires_matching_service_uuids_and_handles_in_any_order() {
+        let old = [
+            (GUID::from_u128(NS), 1),
+            (GUID::from_u128(DS), 2),
+            (GUID::from_u128(CP), 3),
+        ];
+        let [ns, ds, cp] = old;
+        assert!(same_handles(4, 4, old, &[ds, cp, ns]));
+        assert!(!same_handles(4, 5, old, &old));
+        assert!(!same_handles(4, 4, old, &[ns, ds]));
+        assert!(!same_handles(4, 4, old, &[ns, ds, (cp.0, 9)]));
+        assert!(!same_handles(4, 4, old, &[ns, ds, (ds.0, 3)]));
+    }
+
+    #[test]
+    fn service_changes_wait_for_ancs_and_refresh_once_or_rebuild() {
+        let mut pending = true;
+        assert!(!refresh_due(
+            &mut pending,
+            Some(Duration::from_secs(1)),
+            || unreachable!()
+        )
+        .unwrap());
+        assert!(pending);
+        assert!(refresh_due(&mut pending, None, || Ok(true)).unwrap());
+        assert!(!refresh_due(&mut pending, None, || unreachable!()).unwrap());
+        pending = true;
+        assert!(refresh_due(
+            &mut pending,
+            Some(Duration::from_secs(5)),
+            || unreachable!()
+        )
+        .is_err());
+        assert!(refresh_due(&mut pending, None, || Ok(false)).is_err());
+        assert!(refresh_due(&mut pending, None, || Err("cache failure".into())).is_err());
+    }
 }
