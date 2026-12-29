@@ -1,12 +1,10 @@
-//! The scrim fades independently. Only the antialiased perimeter of the
-//! notification has partial coverage after the entrance transition.
+//! Only the antialiased perimeter of the notification has partial coverage
+//! after the entrance transition.
 use super::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 
 const OPEN_MS: f32 = 350.;
-const MASK_MS: f32 = 210.;
 const CLOSE_MS: f32 = 180.;
-const MASK_ALPHA: f32 = 22.;
 
 // CSS cubic-bezier(.2,.8,.2,1): solve x(u) before evaluating y(u).
 fn ease(x: f32) -> f32 {
@@ -26,34 +24,17 @@ fn ease(x: f32) -> f32 {
     u * (2.4 + u * (-1.8 + 0.4 * u))
 }
 
-#[derive(Default, Copy, Clone)]
-struct Phase {
-    panel: f32,
-    mask: f32,
-}
-impl Phase {
-    const OPEN: Self = Self {
-        panel: 1.,
-        mask: 1.,
-    };
-    fn advance(self, closing: bool, ms: f32) -> Self {
-        if closing {
-            let remaining = 1. - (ms / CLOSE_MS).min(1.);
-            Self {
-                panel: self.panel * remaining,
-                mask: self.mask * remaining,
-            }
-        } else {
-            Self {
-                panel: (self.panel + ms / OPEN_MS).min(1.),
-                mask: (self.mask + ms / MASK_MS).min(1.),
-            }
-        }
+fn advance(from: f32, closing: bool, ms: f32) -> f32 {
+    if closing {
+        from * (1. - (ms / CLOSE_MS).min(1.))
+    } else {
+        (from + ms / OPEN_MS).min(1.)
     }
 }
+
 struct Transition {
     start: Instant,
-    from: Phase,
+    from: f32,
     closing: bool,
 }
 
@@ -63,7 +44,7 @@ pub(super) struct Panel {
     pub(super) height: i32,
     previous: HWND,
     previous_focus: HWND,
-    phase: Phase,
+    phase: f32,
     transition: Option<Transition>,
     surface: Option<Surface>,
     hover: [u8; 2],
@@ -84,7 +65,7 @@ impl Panel {
     }
     fn hit(&self, x: i32, y: i32, scale: f32) -> usize {
         // The layered window itself is scaled during entry.
-        let factor = 0.97 + 0.03 * ease(self.phase.panel);
+        let factor = 0.97 + 0.03 * ease(self.phase);
         let width = ((OW as f32 * scale).round() * factor).round() as i32;
         let height = (self.height as f32 * factor).round() as i32;
         if self.closing() || !(0..width).contains(&x) || !(0..height).contains(&y) {
@@ -375,14 +356,7 @@ impl App {
     fn preview_hover(&self) -> [u8; 2] {
         [8, FOLD].map(|id| (self.ui.strength(id) * 100.) as u8)
     }
-    pub(crate) unsafe fn enter_preview(
-        &mut self,
-        work: RECT,
-        x: i32,
-        y: i32,
-        height: i32,
-        test: bool,
-    ) {
+    pub(crate) unsafe fn enter_preview(&mut self, x: i32, y: i32, height: i32, test: bool) {
         self.cancel_press();
         KillTimer(self.popup, WECHAT_RESULT);
         let fresh = IsWindowVisible(self.popup) == 0;
@@ -408,20 +382,8 @@ impl App {
                     closing: false,
                 });
             } else {
-                panel.phase = Phase::OPEN;
+                panel.phase = 1.;
             }
-        }
-        if fresh {
-            SetLayeredWindowAttributes(self.mask, 0, 0, LWA_ALPHA);
-            SetWindowPos(
-                self.mask,
-                HWND_TOPMOST,
-                work.left,
-                work.top,
-                work.right - work.left,
-                work.bottom - work.top,
-                SWP_SHOWWINDOW | SWP_NOACTIVATE,
-            );
         }
         self.refresh_preview();
         if self.content.is_none() {
@@ -472,14 +434,8 @@ impl App {
     }
     unsafe fn present_preview(&mut self) {
         let panel = &self.ui.glass;
-        let t = ease(panel.phase.panel);
+        let t = ease(panel.phase);
         let dy = (8. * self.scale * (1. - t)).round() as i32;
-        SetLayeredWindowAttributes(
-            self.mask,
-            0,
-            (MASK_ALPHA * panel.phase.mask).round() as u8,
-            LWA_ALPHA,
-        );
         if !panel
             .surface
             .as_ref()
@@ -515,7 +471,6 @@ impl App {
         let focus = self.ui.glass.previous_focus;
         self.content = None;
         self.ui.glass = Panel::default();
-        ShowWindow(self.mask, SW_HIDE);
         if !self.locked
             && GetForegroundWindow() == self.popup
             && IsWindowVisible(previous) != 0
@@ -539,7 +494,7 @@ impl App {
                 self.hide_preview();
             } else {
                 self.ui.glass.transition = None;
-                self.ui.glass.phase = Phase::OPEN;
+                self.ui.glass.phase = 1.;
                 if let Some(t) = self.ui.glass.resize.take() {
                     self.ui.glass.resize_to(t.to as i32);
                 }
@@ -568,7 +523,7 @@ impl App {
                 self.hide_preview();
                 return;
             }
-            self.ui.glass.phase = t.from.advance(t.closing, ms);
+            self.ui.glass.phase = advance(t.from, t.closing, ms);
             if !t.closing && ms >= OPEN_MS {
                 self.ui.glass.transition = None;
             }
@@ -591,7 +546,7 @@ mod tests {
         for scale in [1., 1.25, 1.5, 2.] {
             let px = |n: i32| (n as f32 * scale).round() as i32;
             let mut p = Panel {
-                phase: Phase::OPEN,
+                phase: 1.,
                 ..Default::default()
             };
             p.set_source("com.tencent.xin", false);
@@ -627,7 +582,7 @@ mod tests {
     #[test]
     fn only_real_exact_source_and_no_stale_error() {
         let mut p = Panel {
-            phase: Phase::OPEN,
+            phase: 1.,
             height: OH,
             ..Default::default()
         };
@@ -647,29 +602,26 @@ mod tests {
         }
     }
     #[test]
-    fn independent_timelines_and_reverse() {
-        let start = Phase::default();
+    fn panel_entrance_and_reverse() {
         assert_eq!(ease(0.), 0.);
         assert_eq!(ease(1.), 1.);
         assert!((ease(0.275) - 0.8).abs() < 0.0001);
-        assert_eq!(start.advance(false, 105.).mask, 0.5);
-        assert_eq!(start.advance(false, 210.).mask, 1.);
-        assert!(start.advance(false, 210.).panel < 1.);
-        assert_eq!(start.advance(false, 175.).panel, 0.5);
-        assert_eq!(start.advance(false, 350.).panel, 1.);
+        assert_eq!(advance(0., false, 175.), 0.5);
+        assert_eq!(advance(0., false, 350.), 1.);
         for ms in 0..=180 {
-            let reverse = Phase::OPEN.advance(true, ms as f32);
+            let reverse = advance(1., true, ms as f32);
             let f = 1. - ms as f32 / 180.;
-            assert!((ease(reverse.panel) - ease(f)).abs() < 0.0001);
-            assert_eq!(reverse.mask, f);
+            assert!((ease(reverse) - ease(f)).abs() < 0.0001);
         }
     }
     #[test]
     fn interrupted_animation_preserves_position() {
-        let current = Phase::default().advance(false, 80.).advance(true, 45.);
-        assert_eq!(current.advance(false, 0.).panel, current.panel);
-        assert_eq!(current.advance(true, 0.).mask, current.mask);
-        assert_eq!(current.advance(true, 180.).panel, 0.);
-        assert_eq!(current.advance(false, MASK_MS).mask, 1.);
+        let opening = advance(0., false, 80.);
+        let current = advance(opening, true, 45.);
+        assert_eq!(current, opening * 0.75);
+        assert_eq!(advance(current, false, 0.), current);
+        assert_eq!(advance(current, true, 0.), current);
+        assert_eq!(advance(current, true, 180.), 0.);
+        assert_eq!(advance(current, false, 350.), 1.);
     }
 }
