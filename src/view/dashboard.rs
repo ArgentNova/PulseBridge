@@ -3,6 +3,9 @@ use crate::updates::{ABOUT, AUTO, CHECK, LATER, OPEN, SKIP};
 
 const BORDER: u32 = 0xdfe2e9;
 const SIDE: u32 = 0xf5f5f8;
+// Dashboard-only IDs. Tray device commands are dispatched via WM_COMMAND separately.
+const MEDIA_FIRST: usize = DEVICE;
+const MEDIA_LAST: usize = MEDIA_FIRST + ble::ams::BUTTON_COUNT - 1;
 const NAV: [(usize, &str, &str, u32); 7] = [
     (11, "\u{e8ea}", "我的设备", LIGHT.accent),
     (12, "\u{ea8f}", "通知设置", 0x8955d8),
@@ -190,6 +193,92 @@ impl Sheet<'_> {
             self.icon(r, icon, size, p.secondary);
         }
     }
+    unsafe fn media(&mut self, controls: &ble::ams::Controls, x: i32, right: i32, y: i32) {
+        use ble::ams::Playback;
+        let p = self.p;
+        let player = &controls.player;
+        let state = match player.playback {
+            Some(Playback::Playing) => "正在播放",
+            Some(Playback::Paused) => "已暂停",
+            Some(Playback::FastForwarding) => "快进中",
+            Some(Playback::Rewinding) => "快退中",
+            None => "iPhone 媒体",
+        };
+        let subtitle = if player.artist.is_empty() {
+            state.to_owned()
+        } else {
+            format!("{state}  ·  {}", player.artist)
+        };
+        let title = if !player.title.is_empty() {
+            &player.title
+        } else if player.playback.is_some() {
+            "iPhone 媒体"
+        } else {
+            "等待手机播放"
+        };
+        self.fill([x, y, right - x, 72], 10., SIDE);
+        let text_x = if right - x >= 530 {
+            self.fill([x + 17, y + 16, 40, 40], 10., p.base);
+            self.icon([x + 17, y + 16, 40, 40], "\u{e8d6}", 21, p.accent);
+            x + 70
+        } else {
+            x + 14
+        };
+        let width = right - text_x - 320;
+        self.label([text_x, y + 10, width, 27], title, 16, p.ink, true);
+        self.label(
+            [text_x, y + 37, width, 24],
+            &subtitle,
+            14,
+            p.secondary,
+            false,
+        );
+        let center = if player.playback == Some(Playback::Playing) {
+            "\u{e769}"
+        } else {
+            "\u{e768}"
+        };
+        let separator = (right - 165) as f32;
+        self.g.line(
+            &[(separator, (y + 22) as f32), (separator, (y + 50) as f32)],
+            1.,
+            BORDER,
+        );
+        let volume = player
+            .volume
+            .map_or_else(|| "—".into(), |v| format!("{v}%"));
+        self.icon([right - 114, y + 16, 19, 40], "\u{e767}", 15, p.secondary);
+        self.centered([right - 95, y + 16, 43, 40], &volume, 14, p.ink, false);
+        for (i, (button, (offset, glyph))) in player
+            .buttons()
+            .into_iter()
+            .zip([
+                (310, "\u{e892}"),
+                (263, center),
+                (216, "\u{e893}"),
+                (154, "\u{e738}"),
+                (52, "\u{e710}"),
+            ])
+            .enumerate()
+        {
+            let r = [right - offset, y + 16, 40, 40];
+            let enabled = button.is_some();
+            if i == 1 && enabled {
+                self.fill(r, 20., p.accent);
+            }
+            if enabled {
+                self.button(MEDIA_FIRST + i, r);
+            }
+            let color = if !enabled {
+                0xa7afbd
+            } else if i == 1 {
+                p.base
+            } else {
+                p.ink
+            };
+            self.icon(r, glyph, 17, color);
+        }
+    }
     unsafe fn devices(&mut self, app: &App, x: i32, right: i32, h: i32) -> (Vec<String>, usize) {
         let p = self.p;
         let online = matches!(app.status, Status::Linked | Status::Connected);
@@ -258,6 +347,16 @@ impl Sheet<'_> {
             self.centered([x, cy + 31, right - x, 24], hint, 14, p.secondary, false);
             return (vec![], 0);
         }
+        let h = if let Some(controls) = app
+            .media
+            .as_ref()
+            .filter(|_| app.status == Status::Connected && !app.locked)
+        {
+            self.media(controls, x, right, h - 92);
+            h - 98
+        } else {
+            h
+        };
         let capacity = ((h - start - 12) / 82).clamp(1, 60) as usize;
         let cap = if list.len() > capacity {
             ((h - start - 48) / 82).clamp(1, 60) as usize
@@ -703,6 +802,39 @@ impl Visuals {
     }
 }
 impl App {
+    pub(crate) unsafe fn update_media(&mut self, next: Option<ble::ams::Controls>) {
+        if (MEDIA_FIRST..=MEDIA_LAST).contains(&self.ui.down) {
+            let index = self.ui.down - MEDIA_FIRST;
+            let intent = |controls: &ble::ams::Controls| {
+                let player = &controls.player;
+                (
+                    player.buttons()[index],
+                    (index == 1).then_some(player.playback),
+                )
+            };
+            // Play and pause share an ID, and even Toggle changes meaning when
+            // the phone pauses. Cancel the press before replacing its meaning.
+            if self.media.as_ref().map(intent) != next.as_ref().map(intent) {
+                self.cancel_media_press();
+            }
+        }
+        self.media = next;
+    }
+    pub(crate) unsafe fn clear_media(&mut self) {
+        self.media = None;
+        if (MEDIA_FIRST..=MEDIA_LAST).contains(&self.ui.focus) {
+            self.ui.focus = 0;
+        }
+        self.cancel_media_press();
+    }
+    unsafe fn cancel_media_press(&mut self) {
+        if (MEDIA_FIRST..=MEDIA_LAST).contains(&self.ui.down) {
+            self.ui.down = 0;
+            if GetCapture() == self.main {
+                ReleaseCapture();
+            }
+        }
+    }
     pub(crate) fn scroll_devices(&mut self, step: isize) {
         self.ui.offset = self
             .ui
@@ -737,6 +869,13 @@ impl App {
             19 => self.command(TEST),
             29 => self.long_example(),
             ABOUT..=SKIP => self.update_action(id),
+            MEDIA_FIRST..=MEDIA_LAST => {
+                if self.ui.page == 11 && !self.locked && self.status == Status::Connected {
+                    if let Some(controls) = &self.media {
+                        controls.press(id - MEDIA_FIRST);
+                    }
+                }
+            }
             APP_PAGE => {
                 self.ui.page = if self.ui.page == APP_PAGE {
                     12

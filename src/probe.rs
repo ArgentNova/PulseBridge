@@ -1,3 +1,6 @@
+#[path = "probe/media.rs"]
+mod media;
+
 use pulsebridge::{
     ancs,
     ble::{self, Result, Update},
@@ -17,6 +20,9 @@ fn main() {
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let command = args.first().map(String::as_str).unwrap_or("doctor");
+    if command == "ams" {
+        return media::run(&args[1..]);
+    }
     let arg = |k: &str| args.windows(2).find(|a| a[0] == k).map(|a| a[1].as_str());
     let count: usize = arg("--count").unwrap_or("100").parse()?;
     let seconds: u64 = arg("--seconds").unwrap_or("60").parse()?;
@@ -109,7 +115,7 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if !matches!(command, "listen" | "benchmark" | "connect") {
-        return Err("doctor | devices | pair | connect | listen | benchmark | replay".into());
+        return Err("doctor | devices | pair | connect | listen | benchmark | replay | ams".into());
     }
     if list.len() > 1 && arg("--device").is_none() {
         return Err("Select one device with --device N".into());

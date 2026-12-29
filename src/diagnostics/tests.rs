@@ -195,6 +195,7 @@ fn offscreen_pages_and_stale_batch() {
             hint: "通知已就绪".into(),
             detail: String::new(),
             phones: vec![],
+            media: None,
             pairing: false,
             paused: false,
             ui_test: true,
@@ -316,9 +317,118 @@ fn offscreen_pages_and_stale_batch() {
             .controls
             .iter()
             .any(|(_, a)| *a == Action::Export));
+        app.monitor.store.settings.off = false;
+        app.main = h;
+        check_media_dashboard(&mut app, dc, &tx);
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
         DestroyWindow(h);
     }
+}
+
+unsafe fn check_media_dashboard(app: &mut App, dc: HDC, tx: &mpsc::SyncSender<(usize, Message)>) {
+    use ble::ams::{Command, Controls, Playback, Player};
+    app.active_id = "demo".into();
+    app.phone = "iPhone".into();
+    app.phones = (0..12)
+        .map(|i| Phone {
+            id: format!("other-{i}"),
+            name: "iPhone".into(),
+        })
+        .collect();
+    let mut player = Player::default();
+    player.playback = Some(Playback::Playing);
+    player.volume = Some(100);
+    player.title = "仅用作界面测试的长标题".repeat(25);
+    let (controls, requests) = Controls::channel(player.clone());
+    for _ in 0..4 {
+        tx.try_send((1, Message::Rebuild)).unwrap();
+    }
+    assert!(tx.try_send((1, Message::Rebuild)).is_err());
+    app.ui.down = DEVICE;
+    assert!(app.control.publish_media(0, None));
+    assert!(!app.control.publish_media(0, Some(controls)));
+    assert!(!app.control.publish_media(1, None));
+    assert!(app.control.media_pending());
+    app.messages();
+    assert!(!app.control.media_pending());
+    assert_eq!(app.ui.down, 0);
+    for scale in [1., 1.25, 1.5] {
+        app.scale = scale;
+        app.paint(app.main, dc);
+        let x = 1020 - app.px(314);
+        let y = 650 - app.px(56);
+        let prev = app.hit(app.main, x, y);
+        assert_eq!(prev, DEVICE);
+        app.ui.focus = prev;
+        for (offset, command) in [
+            (314, Command::Previous),
+            (267, Command::Pause),
+            (220, Command::Next),
+            (158, Command::VolumeDown),
+            (56, Command::VolumeUp),
+        ] {
+            let id = app.hit(app.main, 1020 - app.px(offset), y);
+            assert_eq!(app.ui.focus, id);
+            app.activate(id);
+            assert_eq!(requests.next_allowed(&player), Some(command));
+            app.ui.next_focus(false);
+        }
+        assert_eq!(app.media.as_ref().unwrap().player.volume, Some(100));
+        assert_eq!(
+            app.media.as_ref().unwrap().player.playback,
+            Some(Playback::Playing)
+        );
+        app.locked = true;
+        app.paint(app.main, dc);
+        assert_ne!(app.hit(app.main, x, y), prev);
+        app.activate(prev);
+        assert_eq!(requests.next_allowed(&player), None);
+        app.locked = false;
+    }
+    for playback in [Playback::Paused, Playback::Playing] {
+        app.ui.down = DEVICE + 1;
+        let mut updated = player.clone();
+        updated.playback = Some(playback);
+        assert!(app
+            .control
+            .publish_media(0, Some(Controls::channel(updated).0)));
+        app.messages();
+        assert_eq!(
+            app.ui.down, 0,
+            "release must not reverse the phone's change"
+        );
+    }
+    app.ui.down = DEVICE + 1;
+    player.volume = Some(90);
+    assert!(app
+        .control
+        .publish_media(0, Some(Controls::channel(player).0)));
+    app.messages();
+    assert_eq!(app.ui.down, DEVICE + 1, "unrelated volume update");
+    let count = app.monitor.stats.count();
+    app.ui.focus = DEVICE;
+    app.ui.down = DEVICE + 1;
+    for _ in 0..3 {
+        tx.try_send((1, Message::Rebuild)).unwrap();
+    }
+    tx.send((
+        0,
+        Message::Rx(Update::Data {
+            preview: ancs::replay(42, 3).unwrap(),
+            silent: true,
+            queue_ms: 0.,
+            first_ms: 1.,
+            parse_ms: 2.,
+            received: Instant::now(),
+        }),
+    ))
+    .unwrap();
+    assert!(tx.try_send((1, Message::Rebuild)).is_err());
+    assert!(app.control.publish_media(0, None));
+    app.messages();
+    assert!(app.media.is_none() && app.status == Status::Connected);
+    assert_eq!((app.ui.down, app.ui.focus), (0, 0));
+    assert_eq!(app.monitor.stats.count(), count + 1);
 }

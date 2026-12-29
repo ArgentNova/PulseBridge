@@ -6,8 +6,8 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc::SyncSender,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc::{self, SyncSender},
         Arc, Mutex,
     },
     thread,
@@ -46,12 +46,46 @@ pub enum Request {
 pub struct Control {
     pub generation: AtomicUsize,
     request: Mutex<Request>,
+    media: Mutex<Option<PendingMedia>>,
+    media_pending: AtomicBool,
+}
+
+pub struct PendingMedia {
+    pub reset: bool,
+    pub controls: Option<ble::ams::Controls>,
 }
 impl Control {
     pub fn change(&self, request: Request) {
         let mut guard = self.request.lock().unwrap();
         *guard = request;
         self.generation.fetch_add(1, Ordering::Release);
+        let mut slot = self.media.lock().unwrap();
+        slot.take();
+        self.media_pending.store(false, Ordering::Release);
+    }
+    // Coalesce independent of the ANCS queue. Preserve a reset across coalescing
+    // so a mouse press on an old subscription cannot finish on the next one.
+    pub fn publish_media(&self, generation: usize, controls: Option<ble::ams::Controls>) -> bool {
+        let mut slot = self.media.lock().unwrap();
+        if generation != self.current() {
+            return false;
+        }
+        let reset = controls.is_none() || slot.as_ref().is_some_and(|p| p.reset);
+        self.media_pending.store(true, Ordering::Release);
+        slot.replace(PendingMedia { reset, controls }).is_none()
+    }
+    pub fn media_pending(&self) -> bool {
+        self.media_pending.load(Ordering::Acquire)
+    }
+    pub fn next_message(&self, rx: &mpsc::Receiver<(usize, Message)>) -> Option<(usize, Message)> {
+        // Ready is enqueued before a worker can publish. Check the queue under
+        // the same lock to avoid consuming media just before its Ready message.
+        let mut slot = self.media.lock().unwrap();
+        rx.try_recv().ok().or_else(|| {
+            let media = slot.take()?;
+            self.media_pending.store(false, Ordering::Release);
+            Some((self.current(), Message::Media(media)))
+        })
     }
     pub fn current(&self) -> usize {
         self.generation.load(Ordering::Acquire)
@@ -212,6 +246,82 @@ fn refresh_picker(
                 }
             }
         });
+}
+
+fn media_worker(
+    revision: &AtomicUsize,
+    start: mpsc::Receiver<()>,
+    stopped: impl Fn() -> bool,
+    publish: impl Fn(Option<ble::ams::Controls>),
+    mut listen: impl FnMut(&dyn Fn() -> bool, &dyn Fn(ble::ams::Controls)),
+) {
+    let mut last = 0;
+    while let Ok(()) = start.recv() {
+        let current = revision.load(Ordering::Acquire);
+        if current == usize::MAX || stopped() {
+            break;
+        }
+        if current == last {
+            continue;
+        }
+        last = current;
+        let cancelled = || stopped() || revision.load(Ordering::Acquire) != current;
+        if cancelled() {
+            continue;
+        }
+        listen(&cancelled, &|controls| {
+            if !cancelled() {
+                publish(Some(controls));
+            }
+        });
+        // Also clear when a newer revision cancelled this subscription.
+        publish(None);
+    }
+}
+
+// One media worker per notification link. Only the supervisor owns reconnection.
+// A new service revision cancels outstanding AMS work and discards the old receiver.
+fn listen_with_media(
+    active: &ble::Attachment,
+    fresh: bool,
+    check: impl Fn() -> bool,
+    stopped: impl Fn() -> bool + Send,
+    mut emit: impl FnMut(Update),
+    publish: impl Fn(Option<ble::ams::Controls>) + Send,
+) -> ble::Result<()> {
+    let revision = AtomicUsize::new(0);
+    let (signal, start) = mpsc::sync_channel(1);
+    thread::scope(|scope| {
+        let revision = &revision;
+        let worker = thread::Builder::new()
+            .name("iPhone media".into())
+            .spawn_scoped(scope, move || {
+                if ble::init().is_ok() {
+                    media_worker(revision, start, stopped, publish, |cancelled, send| {
+                        let _ = ble::ams::listen(active, cancelled, send);
+                    });
+                    unsafe {
+                        windows::Win32::System::WinRT::RoUninitialize();
+                    }
+                }
+            });
+        let result = active.listen(fresh, check, |event| {
+            let refresh = matches!(event, Update::Ready(_) | Update::ServicesChanged);
+            if !matches!(event, Update::ServicesChanged) {
+                emit(event);
+            }
+            if refresh {
+                revision.fetch_add(1, Ordering::Release);
+                let _ = signal.try_send(());
+            }
+        });
+        revision.store(usize::MAX, Ordering::Release);
+        drop(signal);
+        if let Ok(worker) = worker {
+            let _ = worker.join();
+        }
+        result
+    })
 }
 
 pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Message)>) {
@@ -407,30 +517,43 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                     "discover fresh={fresh} ble={online} retries={}",
                     recovery.failures
                 ));
-                let result = active.listen(fresh, check, |event| {
-                    if stopped() {
-                        return;
-                    }
-                    let ready = matches!(event, Update::Ready(_));
-                    if ready {
-                        assist.stop(&trace);
-                        trace.record("ready DS+NS");
-                        stage = "listen";
-                        subscribed = true;
-                        recovery = Recovery::default();
-                        preferred = Some(phone.id.clone());
-                        if remembered.as_ref() != Some(&phone.id) {
-                            if store("last-device.txt", &phone.id).is_err() {
-                                post(Message::SaveFailed);
-                            }
-                            remembered = Some(phone.id.clone());
+                let result = listen_with_media(
+                    active,
+                    fresh,
+                    check,
+                    stopped,
+                    |event| {
+                        if stopped() {
+                            return;
                         }
-                    }
-                    post(Message::Rx(event));
-                    if ready {
-                        refresh(false);
-                    }
-                });
+                        let ready = matches!(event, Update::Ready(_));
+                        if ready {
+                            assist.stop(&trace);
+                            trace.record("ready DS+NS");
+                            stage = "listen";
+                            subscribed = true;
+                            recovery = Recovery::default();
+                            preferred = Some(phone.id.clone());
+                            if remembered.as_ref() != Some(&phone.id) {
+                                if store("last-device.txt", &phone.id).is_err() {
+                                    post(Message::SaveFailed);
+                                }
+                                remembered = Some(phone.id.clone());
+                            }
+                        }
+                        post(Message::Rx(event));
+                        if ready {
+                            refresh(false);
+                        }
+                    },
+                    |media| {
+                        if control.publish_media(generation, media) {
+                            unsafe {
+                                PostMessageW(hwnd as HWND, DATA, 0, 0);
+                            }
+                        }
+                    },
+                );
                 if !subscribed {
                     hint = "请让手机靠近电脑并允许共享通知";
                 }
@@ -514,6 +637,58 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_during_start_and_listen_keeps_worker_alive() {
+        use ble::ams::{Controls, Player};
+        let revision = AtomicUsize::new(1);
+        let (signal, start) = mpsc::sync_channel(1);
+        signal.send(()).unwrap();
+        let signal = std::cell::RefCell::new(Some(signal));
+        let refresh = || {
+            revision.fetch_add(1, Ordering::Release);
+            signal.borrow().as_ref().unwrap().try_send(()).unwrap();
+        };
+        let mut started = Vec::new();
+        let published = std::cell::RefCell::new(Vec::new());
+        media_worker(
+            &revision,
+            start,
+            || {
+                // Reproduce the interleaving immediately after loading revision 1.
+                if revision.load(Ordering::Acquire) == 1 {
+                    refresh();
+                }
+                false
+            },
+            |m| published.borrow_mut().push(m.is_some()),
+            |cancelled, send| {
+                let current = revision.load(Ordering::Acquire);
+                started.push(current);
+                send(Controls::channel(Player::default()).0);
+                if current == 2 {
+                    refresh();
+                    assert!(cancelled());
+                    send(Controls::channel(Player::default()).0);
+                } else {
+                    signal.borrow_mut().take();
+                }
+            },
+        );
+        assert_eq!(started, [2, 3]);
+        assert_eq!(published.into_inner(), [true, false, true, false]);
+    }
+
+    #[test]
+    fn pending_media_cannot_cross_a_target_change() {
+        let control = Control::default();
+        let (_tx, rx) = mpsc::sync_channel(1);
+        assert!(control.publish_media(0, Some(ble::ams::Controls::channel(Default::default()).0)));
+        assert!(control.media_pending());
+        control.change(Request::Choose("new".into()));
+        assert!(!control.media_pending());
+        assert!(!control.publish_media(0, None));
+        assert!(control.next_message(&rx).is_none());
+    }
     fn p(id: &str) -> Phone {
         Phone {
             id: id.into(),
@@ -599,8 +774,48 @@ mod tests {
         assert!(matches!(c.snapshot().1, Request::Pair));
     }
     #[test]
+    #[ignore = "requires the GUI closed and the saved iPhone playing a titled track"]
+    fn hardware_media_resubscribe() -> ble::Result<()> {
+        use std::sync::atomic::AtomicBool;
+        let _exclusive = pulsebridge::ExclusiveRun::acquire()?;
+        ble::init()?;
+        let saved = load("last-device.txt").ok_or("No saved phone")?;
+        let attachment = ble::Attachment::open_observed(&saved, || false, |_, _| {})?;
+        for fresh in [true, false] {
+            let started = Instant::now();
+            let ready = AtomicBool::new(false);
+            let media = AtomicBool::new(false);
+            let stop = || started.elapsed() >= Duration::from_secs(25);
+            listen_with_media(
+                &attachment,
+                fresh,
+                stop,
+                stop,
+                |event| match event {
+                    Update::Ready(_) => ready.store(true, Ordering::Release),
+                    Update::Data { .. } => println!("ANCS notification received"),
+                    _ => {}
+                },
+                |controls| {
+                    let valid = controls.is_some_and(|c| {
+                        ready.load(Ordering::Acquire)
+                            && c.player.playback.is_some()
+                            && !c.player.title.is_empty()
+                    });
+                    if !stop() && media.swap(valid, Ordering::AcqRel) != valid {
+                        println!("ANCS ready with AMS state and title: {valid}");
+                    }
+                },
+            )?;
+            assert!(ready.load(Ordering::Acquire) && media.load(Ordering::Acquire));
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires a previously subscribed nearby iPhone and the GUI closed"]
     fn hardware_resubscribe() -> ble::Result<()> {
+        let _exclusive = pulsebridge::ExclusiveRun::acquire()?;
         ble::init()?;
         let saved = load("last-device.txt").ok_or("No saved phone")?;
         let list = ble::phones(|| false)?;

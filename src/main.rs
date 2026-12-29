@@ -10,6 +10,7 @@ use connection::{Control, Request};
 use pulsebridge::{
     ancs::{self, Preview},
     ble::{self, Phone, Update},
+    APPLICATION_MUTEX,
 };
 use std::{
     cell::RefCell,
@@ -85,6 +86,7 @@ enum Message {
     Retry(bool, String, String),
     Rebuild,
     Devices(Vec<Phone>),
+    Media(connection::PendingMedia),
     Rx(Update),
     Wizard,
     PairDone,
@@ -122,6 +124,7 @@ struct App {
     hint: String,
     detail: String,
     phones: Vec<Phone>,
+    media: Option<ble::ams::Controls>,
     pairing: bool,
     paused: bool,
     locked: bool,
@@ -292,6 +295,7 @@ impl App {
         self.restart_link(request);
     }
     unsafe fn restart_link(&mut self, request: Request) {
+        self.clear_media();
         self.hide_preview();
         self.active_id.clear();
         self.phone.clear();
@@ -313,12 +317,13 @@ impl App {
     }
     unsafe fn messages(&mut self) {
         let before = self.status;
-        while let Ok((generation, msg)) = self.rx.try_recv() {
+        while let Some((generation, msg)) = self.control.next_message(&self.rx) {
             if generation != self.control.current() {
                 continue;
             }
             match msg {
                 Message::Offline(h, d) => {
+                    self.clear_media();
                     self.monitor.signal(Kind::Lost);
                     self.hide_preview();
                     self.status = Status::Offline;
@@ -355,6 +360,7 @@ impl App {
                 }
                 Message::Rebuild => self.monitor.signal(Kind::Rebuild),
                 Message::Retry(online, h, d) => {
+                    self.clear_media();
                     self.monitor.retry(online, &d);
                     self.hide_preview();
                     self.status = if online {
@@ -366,6 +372,15 @@ impl App {
                     self.detail = d;
                 }
                 Message::Devices(list) => self.phones = list,
+                Message::Media(media) => {
+                    if media.reset {
+                        self.clear_media();
+                    }
+                    if self.status == Status::Connected {
+                        self.update_media(media.controls);
+                    }
+                }
+                Message::Rx(Update::ServicesChanged) => self.clear_media(),
                 Message::Wizard => {
                     PostMessageW(self.main, WIZARD, generation, 0);
                 }
@@ -944,7 +959,7 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let class = wide("PulseBridge.Window.1");
         let title = wide("PulseBridge");
-        let instance = CreateMutexW(null(), 0, wide("Local\\PulseBridge.Application").as_ptr());
+        let instance = CreateMutexW(null(), 0, APPLICATION_MUTEX);
         if !instance.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let other = FindWindowW(class.as_ptr(), title.as_ptr());
             if !other.is_null() {
@@ -1080,6 +1095,7 @@ fn main() {
             hint: "正在寻找手机".into(),
             detail: String::new(),
             phones: vec![],
+            media: None,
             pairing: false,
             paused,
             ui_test,
@@ -1121,6 +1137,7 @@ fn main() {
             }
             SendMessageW(main, DATA, 0, 0);
         } else {
+            let control = control.clone();
             thread::spawn(move || {
                 let _guard = diagnostics::ThreadExit(hwnd);
                 connection::supervise(hwnd, control, tx)
@@ -1132,6 +1149,11 @@ fn main() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            // If the Windows message queue was full, PostMessageW could not
+            // wake us. Drain the pending state as soon as dispatch resumes.
+            if control.media_pending() {
+                SendMessageW(main, DATA, 0, 0);
+            }
         }
         WTSUnRegisterSessionNotification(main);
         let mut app = APP.with(|cell| cell.borrow_mut().take());
