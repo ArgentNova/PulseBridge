@@ -111,7 +111,6 @@ impl Status {
 struct App {
     main: HWND,
     popup: HWND,
-    mask: HWND,
     tutorial: HWND,
     scale: f32,
     ui: Visuals,
@@ -283,7 +282,7 @@ impl App {
         self.content = Some(p);
         let x = work.right - self.px(OW) - self.px(PREVIEW_MARGIN);
         let y = work.bottom - height - self.px(PREVIEW_MARGIN);
-        self.enter_preview(work, x, y, height, test);
+        self.enter_preview(x, y, height, test);
         Outcome::Popup
     }
     unsafe fn restart(&mut self, request: Request) {
@@ -1011,20 +1010,6 @@ fn main() {
             module,
             null(),
         );
-        let mask = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-            wide("STATIC").as_ptr(),
-            wide("PulseBridge Backdrop").as_ptr(),
-            WS_POPUP | 4, // SS_BLACKRECT
-            0,
-            0,
-            0,
-            0,
-            null_mut(),
-            null_mut(),
-            module,
-            null(),
-        );
         let popup = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
             class.as_ptr(),
@@ -1053,7 +1038,7 @@ fn main() {
             module,
             null(),
         );
-        if main.is_null() || popup.is_null() || tutorial.is_null() || mask.is_null() {
+        if main.is_null() || popup.is_null() || tutorial.is_null() {
             MessageBoxW(
                 null_mut(),
                 wide("无法创建桌面窗口").as_ptr(),
@@ -1082,7 +1067,6 @@ fn main() {
         let a = App {
             main,
             popup,
-            mask,
             tutorial,
             scale,
             ui,
@@ -1162,7 +1146,6 @@ fn main() {
         }
         DestroyWindow(tutorial);
         DestroyWindow(popup);
-        DestroyWindow(mask);
         DestroyWindow(main);
         drop(app);
     }

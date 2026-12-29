@@ -56,24 +56,22 @@ def focus():
     assert u.GetGUIThreadInfo(u.GetWindowThreadProcessId(main,None),c.byref(info))
     return info.focus
 
-def backdrop():
-    mask=w.HWND(u.FindWindowW('Static','PulseBridge Backdrop'))
-    assert mask and u.GetWindowThreadProcessId(mask,None)==u.GetWindowThreadProcessId(main,None)
-    assert u.GetWindowLongW(mask,-20)&0x08000020==0x08000020,'mask must not activate or intercept clicks'
-    return mask
+def assert_no_backdrop():
+    # FindWindowW also finds hidden windows: a transparent overlay is a regression too.
+    assert not u.FindWindowW(None,'PulseBridge Backdrop'), 'unexpected notification backdrop'
 
 def wait_hidden():
     deadline=time.monotonic()+.6
     while u.IsWindowVisible(popup) and time.monotonic()<deadline:time.sleep(.005)
-    assert not u.IsWindowVisible(popup) and not u.IsWindowVisible(backdrop())
+    assert not u.IsWindowVisible(popup)
+    assert_no_backdrop()
 
 def preview_path(burst=False,closing=False):
-    mask=backdrop()
     rect=w.RECT()
     frames=[]
-    alpha=c.c_ubyte(); flags=w.DWORD()
     started=time.monotonic()
     while time.monotonic()-started<.43:
+        assert_no_backdrop()
         if not u.IsWindowVisible(popup):
             assert closing
             break
@@ -81,17 +79,17 @@ def preview_path(burst=False,closing=False):
             test_preview()
             burst=False
         assert u.GetWindowRect(popup,c.byref(rect))
-        assert u.GetLayeredWindowAttributes(mask,None,c.byref(alpha),c.byref(flags)) and flags.value&2
-        frame=(rect.top,rect.right-rect.left,rect.bottom-rect.top,alpha.value)
+        frame=(rect.top,rect.right-rect.left,rect.bottom-rect.top)
         if not frames or frame!=frames[-1][1:]:frames.append((round((time.monotonic()-started)*1000),*frame))
         time.sleep(.004)
     if closing:
         elapsed=round((time.monotonic()-started)*1000)
-        assert not u.IsWindowVisible(popup) and not u.IsWindowVisible(mask)
+        assert not u.IsWindowVisible(popup)
         if motion.value:assert 155<=elapsed<300 and len(frames)>=3,(elapsed,frames)
         print('PASS: reverse transition, hidden at',elapsed,'ms')
-    else:assert frames[-1][-1]==22 and u.IsWindowVisible(mask)
-    for col in range(1,5):
+    else:assert frames and u.IsWindowVisible(popup)
+    assert_no_backdrop()
+    for col in range(1,4):
         series=[f[col] for f in frames]
         assert series==sorted(series,reverse=(col==1)!=closing),frames
     return frames
@@ -109,6 +107,7 @@ try:
         if main and popup and u.IsWindowVisible(main):break
         time.sleep(.01)
     assert main and popup and u.IsWindowVisible(main)
+    assert_no_backdrop()
     scale=u.GetDpiForWindow(main)/96
     def pixel(im,x,y): return im.getpixel((round(x*scale),round(y*scale)))
     def go(x,y):click(main,x,y);time.sleep(.23)
@@ -158,6 +157,7 @@ try:
     compact=save(popup,'target/preview-folded.png')
     click(popup,252,22);time.sleep(.26)
     opened=bounds()
+    assert_no_backdrop()
     expanded=save(popup,'target/preview-expanded.png')
     assert opened[1]<folded[1] and opened[0]==folded[0] and opened[2:]==folded[2:]
     click(popup,71,81);time.sleep(.25);assert u.IsWindowVisible(popup)
@@ -180,7 +180,8 @@ try:
     demo(13);time.sleep(.45);assert u.IsWindowVisible(popup)
     wechat=save(popup,'target/app-wechat.png')
     assert pixel(wechat,20,16)[1]>pixel(wechat,20,16)[0]+90
-    go(798,141);assert not u.IsWindowVisible(popup) and not u.IsWindowVisible(backdrop())
+    go(798,141);assert not u.IsWindowVisible(popup)
+    assert_no_backdrop()
     save(main,'target/apps-blocked.png')
     demo(13);assert not u.IsWindowVisible(popup),'WeChat blocked'
     demo(14);time.sleep(.45);assert u.IsWindowVisible(popup)
@@ -206,12 +207,12 @@ try:
     assert u.SystemParametersInfoW(4162,0,c.byref(motion),0)
     frames=preview_path(burst=True)
     if motion.value:
-        assert all(len({f[col] for f in frames})>=3 for col in (1,2,4)),frames
+        assert all(len({f[col] for f in frames})>=3 for col in (1,2)),frames
         assert abs(frames[0][2]/frames[-1][2]-.97)<.008,frames
         dy=frames[0][1]-frames[-1][1]-(frames[-1][3]-frames[0][3])//2
         assert abs(dy-8*scale)<=1,frames
     else:assert len(frames)==1
-    print('PASS: rise, zoom and mask with burst (ms, top, width, height, mask alpha)',frames)
+    print('PASS: rise and zoom without backdrop during burst (ms, top, width, height)',frames)
     small=save(popup,'target/preview.png')
     assert abs(small.width-328*scale)<=1 and abs(small.height-94*scale)<=1
     short_rect=w.RECT();assert u.GetWindowRect(popup,c.byref(short_rect))
@@ -249,10 +250,11 @@ try:
     save(popup,'target/preview-title-expanded.png')
     key(32);time.sleep(.27);assert bounds()[1]==short_rect.top
     click(popup,304,22);reverse=preview_path(closing=True)
-    Path('target/preview-motion.csv').write_text('phase,ms,top,width,height,mask_alpha\n'+''.join(
+    Path('target/preview-motion.csv').write_text('phase,ms,top,width,height\n'+''.join(
         label+','+','.join(map(str,f))+'\n' for label,path in [('open',frames),('close',reverse)] for f in path))
     test_preview();time.sleep(.43);u.SendMessageW(popup,0x100,27,0);time.sleep(.09)
-    test_preview();time.sleep(.43);assert u.IsWindowVisible(popup) and u.IsWindowVisible(backdrop())
+    test_preview();time.sleep(.43);assert u.IsWindowVisible(popup)
+    assert_no_backdrop()
     u.SendMessageW(popup,0x100,13,0);wait_hidden()
     print('PASS: incoming notification reverses exit; panel Esc and Enter')
     test_preview();assert u.IsWindowVisible(popup)
@@ -276,7 +278,8 @@ try:
     test_preview();u.SendMessageW(main,0x111,9,0);wait_hidden()
     print('PASS: close button, disable and enable popups, Escape, menu dismiss')
     test_preview()
-    u.SendMessageW(main,0x2b1,7,0);assert not u.IsWindowVisible(popup) and not u.IsWindowVisible(backdrop())
+    u.SendMessageW(main,0x2b1,7,0);assert not u.IsWindowVisible(popup)
+    assert_no_backdrop()
     test_preview();assert not u.IsWindowVisible(popup)
     u.SendMessageW(main,0x2b1,8,0);test_preview();assert u.IsWindowVisible(popup)
     click(popup,45,48);wait_hidden()
@@ -355,6 +358,7 @@ try:
     while u.IsWindowVisible(popup) and time.monotonic()<deadline:
         time.sleep(.05)
     assert not u.IsWindowVisible(popup)
+    assert_no_backdrop()
     print('PASS: timeout paused while expanded, resumed on collapse')
     go(797,28);assert u.IsZoomed(main)
     rect=w.RECT();u.GetClientRect(main,c.byref(rect))
@@ -421,7 +425,8 @@ for offline in (False,True):
             before=u.GetGuiResources(process,0)
             for _ in range(20):
                 test_preview();u.SendMessageW(popup,0x100,32,0)
-                assert not u.IsWindowVisible(popup) and not u.IsWindowVisible(backdrop())
+                assert not u.IsWindowVisible(popup)
+                assert_no_backdrop()
             for _ in range(60):
                 u.InvalidateRect(main,None,0);u.UpdateWindow(main)
             after=u.GetGuiResources(process,0)

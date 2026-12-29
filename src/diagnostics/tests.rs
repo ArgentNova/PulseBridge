@@ -182,7 +182,6 @@ fn offscreen_pages_and_stale_batch() {
         let mut app = App {
             main: null_mut(),
             popup: null_mut(),
-            mask: null_mut(),
             tutorial: null_mut(),
             scale: 1.,
             ui: Visuals::new(false, true).unwrap(),
