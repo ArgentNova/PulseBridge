@@ -1,4 +1,4 @@
-# PulseBridge 0.5.0 · iPhone → Windows
+# PulseBridge 0.6.0 · iPhone → Windows
 
 Windows 11 x64 便携版。双击 **PulseBridge.exe**，无需安装 Rust 或手机伴侣 App。通过蓝牙只读接收 iOS 通过 ANCS 共享的通知。此版本未签名。
 

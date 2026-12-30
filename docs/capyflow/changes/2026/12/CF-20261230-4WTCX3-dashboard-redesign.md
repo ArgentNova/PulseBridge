@@ -42,3 +42,23 @@ Default size 880x680, single-column dashboard, theme tint, switch, paging, three
   - warning: src/view/dashboard.rs:221–229,248–263,812–819；src/apps.rs:346–362: 用户能看到规则已切换，却看不到保存失败，重启后可能恢复允许弹窗或完整内容的旧规则。全局弹窗已关闭的提示也会被相同布局隐藏。
   - warning: tools/reconnect_test.py:46–59,67–74；src/view.rs:473–480；src/view/dashboard.rs:255–256: 即使手机已连接，测试也可能持续读取错误位置，最终在 50 秒后误报未观察到连接状态。
   - warning: src/main.rs:964–981；tools/ui_test.py:17–18,105–116,385–387；tools/updates_test.py:17–26: 重复启动可能恢复并激活错误实例；若正式实例在脚本启动检查之后出现，模拟测试也可能将点击、设置切换或退出命令发给正式窗口。
+
+## Revision
+
+用户确认按试用版发布 v0.6.0，仅同步版本号、离线指南与中英文发布说明，保留已验收的界面与功能。
+
+## Verification
+v0.6.0 preserves the accepted UI and functionality. User accepted existing warnings (very narrow status and volume layout, reduced-scale reconnect test, same-desktop test instance identification). No hardware reconnect or physical 400% DPI test.
+- test: v0.6.0 build.ps1 test: 69 passed, 4 ignored, 0 failed
+- clippy: build.ps1 clippy and git diff --check passed
+- native: No src, tools or build script changes since 211bbad. Reused previous 120 DPI isolated desktop evidence for ui_test, app_settings_test, updates_test and compact, without running probes or restarting the application.
+- build: Isolated v0.6.0 build.ps1 release and icon_test passed. ZIP CRC, 2 AMD64 PE files, version string, guide and license matched, SHA256SUMS created in target/publish-060-rc1/build.
+- docs: Three release bullets within updater length limit; bilingual notes and v0.6.0 offline guide. Four READMEs and screenshots unchanged from reviewed commit.
+- Human-authorized review round 4 (5abd0983a67f305b71cae26c4d6642f1c08ed02ee03afece8f28b054002267da): User approved one additional independent review of this exact snapshot
+- Human-authorized review round 5 (d7983025b7b21b2245b57e889569083085c7888cba6bf55b5e5d7aac26eea024): 用户明确批准含四语 README 和模拟截图的此快照进入额外一轮独立复审
+- Human-authorized review round 6 (d7be7ac89b3b849861fe4d9b4f8c7548b43801c9efc37c66cbd155d02725de86): User approved one independent review of the verified v0.6.0 snapshot before publication.
+- spec (6): 第6轮只读增量复审，未发现新增阻塞项。版本清单、锁文件及离线指南统一为 0.6.0，候选包名称、校验文件和三条更新摘要符合更新器契约。第5轮界面验收及用户接受的已知警告仍适用。验证记录为69项通过、4项忽略；未自行运行测试、重算哈希或验证线上发布。
+  - warning: user-guide/releases/v0.6.0.md:9,19；src/main.rs:689–703,1002: 中英文发布说明建议的手动拉宽操作不可用。
+  - suggestion: user-guide/releases/v0.6.0.md:5,19；docs/capyflow/changes/2026/12/CF-20261229-B7AZ2T-remove-notification-backdrop.md:9–11: 容易被理解为仅移除了卡片投影，未准确说明桌面不再变暗。
+- code (6): 第6轮只读复审，未发现新增阻塞项。版本、锁文件、离线指南、候选包文件名和校验清单一致，发布说明符合更新器解析契约，升级不改变偏好存储。第5轮修复及用户接受的四类警告仍适用。依据提供的验证记录，未独立运行测试、重算 ZIP 哈希或验证线上发布。
+  - suggestion: user-guide/releases/v0.6.0.md:5；src/view/dashboard.rs:529–558,1068–1075: 窄窗用户可能找不到暂停弹窗的入口。
