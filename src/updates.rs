@@ -155,6 +155,14 @@ impl Updates {
     pub fn release(&self) -> Option<&Release> {
         self.available.as_ref()
     }
+    #[cfg(test)]
+    pub(crate) fn set_test_release(&mut self) {
+        self.available = Some(Release {
+            version: Version([99, 0, 0]),
+            kib: 812,
+            notes: vec!["测试更新内容".into(); 3],
+        });
+    }
     fn save(&mut self, test: bool) {
         self.save_error = !test && connection::store(FILE, &self.prefs.encode()).is_err();
     }

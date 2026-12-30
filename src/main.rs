@@ -64,8 +64,8 @@ const OPEN_WECHAT: usize = usize::MAX;
 const FRAME: usize = 2;
 const WECHAT_RESULT: usize = 3;
 const DEVICE: usize = 100;
-const W: i32 = 856;
-const H: i32 = 504;
+const W: i32 = 880;
+const H: i32 = 680;
 const OW: i32 = 328;
 const OH: i32 = 94;
 const PREVIEW_MARGIN: i32 = 10;
@@ -424,9 +424,14 @@ impl App {
         }
     }
     fn hit(&self, hwnd: HWND, x: i32, y: i32) -> usize {
+        let scale = if hwnd == self.main {
+            self.ui.dashboard_scale
+        } else {
+            self.scale
+        };
         let pt = (
-            (x as f32 / self.scale).floor() as i32,
-            (y as f32 / self.scale).floor() as i32,
+            (x as f32 / scale).floor() as i32,
+            (y as f32 / scale).floor() as i32,
         );
         if hwnd == self.tutorial {
             return match pt {
@@ -958,7 +963,15 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
         let class = wide("PulseBridge.Window.1");
         let title = wide("PulseBridge");
-        let instance = CreateMutexW(null(), 0, APPLICATION_MUTEX);
+        // Synthetic UI runs never start the BLE supervisor. Keep their single-instance
+        // check separate so a test desktop cannot activate the live application.
+        let ui_test = std::env::args().any(|a| a == "--ui-test");
+        let mutex = if ui_test {
+            windows_sys::w!("Local\\PulseBridge.UiTest")
+        } else {
+            APPLICATION_MUTEX
+        };
+        let instance = CreateMutexW(null(), 0, mutex);
         if !instance.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
             let other = FindWindowW(class.as_ptr(), title.as_ptr());
             if !other.is_null() {
@@ -994,15 +1007,20 @@ fn main() {
             bottom: (H as f32 * scale).round() as i32,
         };
         AdjustWindowRect(&mut rect, style, 0);
-        let width = rect.right - rect.left;
-        let height = rect.bottom - rect.top;
+        let mut work: RECT = zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut work as *mut RECT).cast(), 0) == 0 {
+            work.right = GetSystemMetrics(SM_CXSCREEN);
+            work.bottom = GetSystemMetrics(SM_CYSCREEN);
+        }
+        let width = (rect.right - rect.left).min(work.right - work.left);
+        let height = (rect.bottom - rect.top).min(work.bottom - work.top);
         let main = CreateWindowExW(
             0,
             class.as_ptr(),
             title.as_ptr(),
             style,
-            (GetSystemMetrics(SM_CXSCREEN) - width) / 2,
-            ((GetSystemMetrics(SM_CYSCREEN) - height) / 2).max(0),
+            (work.left + work.right - width) / 2,
+            (work.top + work.bottom - height) / 2,
             width,
             height,
             null_mut(),
@@ -1052,7 +1070,6 @@ fn main() {
         }
         let control = Arc::new(Control::default());
         let (tx, rx) = mpsc::sync_channel(512);
-        let ui_test = std::env::args().any(|a| a == "--ui-test");
         let paused = !ui_test && connection::load("popups.txt").as_deref() == Some("off");
         let Some(ui) = Visuals::new(paused, ui_test) else {
             MessageBoxW(
@@ -1099,7 +1116,7 @@ fn main() {
             if std::env::args().any(|a| a == "--offline") {
                 tx.send((
                     0,
-                    Message::Offline(format!("点击右上角「{PAIR_LABEL}」开始配对"), String::new()),
+                    Message::Offline(format!("点击左侧「+」{PAIR_LABEL}"), String::new()),
                 ))
                 .unwrap();
             } else {

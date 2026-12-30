@@ -56,7 +56,7 @@ def indicator(main):
     try:
         c.windll.dwmapi.DwmFlush()
         assert user.PrintWindow(main, dc, 3)
-        return gdi.GetPixel(dc, round(342*scale), round(28*scale))
+        return gdi.GetPixel(dc, round(105*scale), round(102*scale))
     finally:
         gdi.SelectObject(dc, old)
         gdi.DeleteObject(bitmap)

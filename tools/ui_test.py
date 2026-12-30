@@ -47,6 +47,14 @@ def click(hwnd,x,y):
     u.SendMessageW(hwnd,0x201,1,point)
     u.SendMessageW(hwnd,0x202,0,point)
 
+def require_default_dashboard(hwnd):
+    rect=w.RECT()
+    scale=u.GetDpiForWindow(hwnd)/96
+    assert u.GetClientRect(hwnd,c.byref(rect))
+    size=round(rect.right/scale),round(rect.bottom/scale)
+    assert size==(880,680), ('Expected default 880×680 logical client area',size)
+    return size[0]
+
 class GuiInfo(c.Structure):
     _fields_=[('size',w.DWORD),('flags',w.DWORD),('active',w.HWND),('focus',w.HWND),
               ('other',w.HWND*4),('caret',w.RECT)]
@@ -107,6 +115,7 @@ try:
         if main and popup and u.IsWindowVisible(main):break
         time.sleep(.01)
     assert main and popup and u.IsWindowVisible(main)
+    width=require_default_dashboard(main)
     assert_no_backdrop()
     scale=u.GetDpiForWindow(main)/96
     def pixel(im,x,y): return im.getpixel((round(x*scale),round(y*scale)))
@@ -116,7 +125,7 @@ try:
         pt=w.POINT(round(x*scale),round(y*scale))
         assert u.ClientToScreen(main,c.byref(pt))
         return u.SendMessageW(main,0x84,0,(pt.x&0xffff)|((pt.y&0xffff)<<16))
-    assert hit(457,25)==2 and hit(620,25)==1, 'caption drag vs. pair button'
+    assert hit(457,25)==2 and hit(36,94)==1, 'caption drag vs. pair button'
     print('PASS: draggable title area excludes pairing control')
     def window_icons():
         handles=tuple(u.SendMessageW(main,0x7f,kind,0) for kind in (0,1))
@@ -124,31 +133,33 @@ try:
         return handles
     previous=window_icons()
     for index,name,color in [(1,'green',(0,131,108)),(2,'violet',(116,82,207)),(0,'ui',(7,107,217))]:
-        go(81,476)
-        go(387,116+index*86)
+        go(36,600)
+        go(387,164+index*90)
         if index==0:save(main,'target/appearance.png')
-        go(87,79)
+        go(36,158)
         im=save(main,'target/'+name+'.png')
-        assert pixel(im,10,270)==(245,245,248)
-        assert pixel(im,802,89)==color,(color,pixel(im,802,89))
-        assert pixel(im,818,89)==(255,255,255), 'switch should be on'
-        assert pixel(im,575,17)==color,('pair button',pixel(im,575,17),color)
-        assert max(abs(a-b) for a,b in zip(pixel(im,27,30),color))<18,('logo',pixel(im,27,30),color)
-        assert min(pixel(im,34,32))>215,'white signal dot'
+        active=tuple(round(255+(channel-255)*.11) for channel in color)
+        assert pixel(im,width-170,152)==active, 'active device uses a light theme tint across the row'
+        assert pixel(im,width-90,642)==(255,255,255) and pixel(im,width-90,672)!=(255,255,255),'summary bottom margin'
+        assert pixel(im,width-62,69)==color,(color,pixel(im,width-62,69))
+        assert pixel(im,width-46,69)==(255,255,255), 'switch should be on'
+        assert pixel(im,36,80)==color,('pair button',pixel(im,36,80),color)
+        assert max(abs(a-b) for a,b in zip(pixel(im,36,36.3),color))<18,('logo',pixel(im,36,36.3),color)
+        assert min(pixel(im,44,38.6))>215,'white signal dot'
         handles=window_icons()
         assert not set(previous).intersection(handles)
         previous=handles
     print('PASS: sidebar logo, pairing button and both window icons track all three themes')
-    go(88,117);save(main,'target/notifications.png')
+    go(36,202);save(main,'target/notifications.png')
     initial_focus=focus();foreground=u.GetForegroundWindow()
-    click(main,784,198);assert u.IsWindowVisible(popup)
+    click(main,width-106,254);assert u.IsWindowVisible(popup)
     assert focus()==popup.value,'popup missing first-frame focus'
     if foreground==main.value:assert u.GetForegroundWindow()==popup.value
     print('PASS: first-frame UI thread focus; panel is system foreground:',u.GetForegroundWindow()==popup.value)
     time.sleep(.045);click(popup,304,22);wait_hidden()
     if initial_focus==main.value:assert focus()==main.value,'restore previous app focus'
     print('PASS: preview from settings, close during entrance')
-    click(main,784,285);time.sleep(.43)
+    click(main,width-106,344);time.sleep(.43)
     assert u.IsWindowVisible(popup)
     def bounds():
         rect=w.RECT();assert u.GetWindowRect(popup,c.byref(rect))
@@ -175,12 +186,12 @@ try:
     u.SendMessageW(main,0x111,5,0);assert bounds()[1]>folded[1]
     key(27);wait_hidden()
     print('PASS: expand from settings, stable bottom, collapse, keyboard and wheel scrolling, replacement')
-    go(781,372);save(main,'target/apps.png')
+    go(width-106,434);save(main,'target/apps.png')
     def demo(cmd):u.SendMessageW(main,0x111,cmd,0)
     demo(13);time.sleep(.45);assert u.IsWindowVisible(popup)
     wechat=save(popup,'target/app-wechat.png')
     assert pixel(wechat,20,16)[1]>pixel(wechat,20,16)[0]+90
-    go(798,141);assert not u.IsWindowVisible(popup)
+    go(width-90,156);assert not u.IsWindowVisible(popup)
     assert_no_backdrop()
     save(main,'target/apps-blocked.png')
     demo(13);assert not u.IsWindowVisible(popup),'WeChat blocked'
@@ -188,19 +199,20 @@ try:
     mail=save(popup,'target/app-mail.png');assert pixel(mail,20,16)[2]>pixel(mail,20,16)[0]+90
     demo(13);assert save(popup,'target/app-unchanged.png').tobytes()==mail.tobytes()
     demo(17);save(popup,'target/app-sms.png')
-    key(27);wait_hidden();go(798,141)
+    key(27);wait_hidden();go(width-90,156)
     demo(13);time.sleep(.45);assert u.IsWindowVisible(popup)
     key(27);wait_hidden()
     demo(18);time.sleep(.45);save(popup,'target/app-unknown.png');key(27);wait_hidden()
-    save(main,'target/apps-discovered.png');go(798,141);demo(18);assert not u.IsWindowVisible(popup)
+    save(main,'target/apps-discovered.png');go(width-90,156);demo(18);assert not u.IsWindowVisible(popup)
     u.SendMessageW(main,0x20a,(-120&65535)<<16,0);time.sleep(.2)
-    go(798,141);demo(13);assert not u.IsWindowVisible(popup)
-    go(798,141);go(238,86)
+    go(width-90,156);demo(13);assert not u.IsWindowVisible(popup)
+    go(width-90,156);go(114,67)
     print('PASS: source-specific icons, suppression, active dismissal, restore, discovery and scrolled row targeting')
-    go(88,154);save(main,'target/connection.png')
-    go(88,78);go(169,26)
-    collapsed=save(main,'target/collapsed.png');assert pixel(collapsed,100,302)==(255,255,255)
-    go(31,27);go(381,89);go(262,89)
+    go(36,246);save(main,'target/connection.png')
+    go(36,158);go(36,647)
+    opened_nav=save(main,'target/navigation-open.png');assert pixel(opened_nav,170,145)==(255,255,255)
+    assert pixel(opened_nav,width-62,69)==color,'expanded navigation keeps the notification switch'
+    go(100,647);go(width-224,69);go(width-329,69)
     def test_preview(): u.SendMessageW(main,0x111,5,0)
     test_preview();assert u.IsWindowVisible(popup)
     motion=c.c_int()
@@ -258,22 +270,22 @@ try:
     u.SendMessageW(popup,0x100,13,0);wait_hidden()
     print('PASS: incoming notification reverses exit; panel Esc and Enter')
     test_preview();assert u.IsWindowVisible(popup)
-    click(main,806,89);assert not u.IsWindowVisible(popup)
+    click(main,width-56,69);assert not u.IsWindowVisible(popup)
     test_preview();assert not u.IsWindowVisible(popup)
     if motion.value:
         time.sleep(.023)
         mid=save(main,'target/switch-mid.png')
     time.sleep(.24)
     muted=save(main,'target/muted.png')
-    assert pixel(muted,802,89)==(255,255,255) and pixel(muted,818,89)!=(255,255,255)
+    assert pixel(muted,width-62,69)==(255,255,255) and pixel(muted,width-46,69)!=(255,255,255)
     if motion.value:
         def knob(img):
-            xs=[x for x in range(round(794*scale),round(826*scale)) if img.getpixel((x,round(89*scale)))==(255,255,255)]
+            xs=[x for x in range(round((width-70)*scale),round((width-38)*scale)) if img.getpixel((x,round(69*scale)))==(255,255,255)]
             return round((min(xs)+max(xs))/(2*scale),1)
         centers=list(map(knob,[im,mid,muted]))
         assert centers[0]>centers[1]>centers[2],centers
         print('PASS: switch thumb centers (DIP)',centers)
-    click(main,806,89);test_preview();assert u.IsWindowVisible(popup)
+    click(main,width-56,69);test_preview();assert u.IsWindowVisible(popup)
     u.SendMessageW(main,0x100,27,0);wait_hidden()
     test_preview();u.SendMessageW(main,0x111,9,0);wait_hidden()
     print('PASS: close button, disable and enable popups, Escape, menu dismiss')
@@ -287,7 +299,7 @@ try:
     assert tutorial and not u.IsWindowVisible(tutorial)
     for close in ('button','escape','cross'):
         if close=='escape':u.SendMessageW(main,0x100,0x70,0)
-        else:click(main,83,427)
+        else:click(main,36,556)
         deadline=time.monotonic()+2
         while not u.IsWindowVisible(tutorial) and time.monotonic()<deadline:time.sleep(.01)
         assert u.IsWindowVisible(tutorial)
@@ -301,7 +313,7 @@ try:
         else:click(tutorial,407,38)
         assert not u.IsWindowVisible(tutorial)
     print('PASS: light tutorial, F1, confirmation, Escape and close button')
-    click(main,718,26)
+    click(main,width-138,26)
     deadline=time.monotonic()+3
     while time.monotonic()<deadline:
         menu=w.HWND(u.FindWindowW('#32768',None))
@@ -360,12 +372,13 @@ try:
     assert not u.IsWindowVisible(popup)
     assert_no_backdrop()
     print('PASS: timeout paused while expanded, resumed on collapse')
-    go(797,28);assert u.IsZoomed(main)
+    go(width-60,28);assert u.IsZoomed(main)
     rect=w.RECT();u.GetClientRect(main,c.byref(rect))
     go(rect.right/scale-60,28);assert not u.IsZoomed(main)
-    click(main,759,28);assert u.IsIconic(main)
+    require_default_dashboard(main)
+    click(main,width-96,28);assert u.IsIconic(main)
     u.SendMessageW(main,0x111,10,0);assert not u.IsIconic(main)
-    click(main,832,28)
+    click(main,width-24,28)
     deadline=time.monotonic()+2
     while u.IsWindowVisible(main) and time.monotonic()<deadline:time.sleep(.01)
     assert not u.IsWindowVisible(main)
@@ -385,38 +398,45 @@ for offline in (False,True):
             if main and popup and u.IsWindowVisible(main):break
             time.sleep(.01)
         assert main and popup and u.IsWindowVisible(main)
+        width=require_default_dashboard(main)
         time.sleep(.2)
         if offline:
             im=save(main,'target/offline.png')
-            assert pixel(im,342,28)==(132,139,155)
-            assert pixel(im,575,17)==(7,107,217)
-            click(main,628,27)
+            assert pixel(im,105,102)==(132,139,155)
+            assert pixel(im,36,80)==(7,107,217)
+            click(main,36,94)
             time.sleep(.12)
             im=save(main,'target/pairing.png')
-            assert pixel(im,342,28)==(217,130,11)
-            assert pixel(im,575,17)==(7,107,217)
+            assert pixel(im,105,102)==(217,130,11)
+            assert pixel(im,36,80)==(23,24,28)
             print('PASS: offline -> pairing via primary action (synthetic, no wizard)')
         else:
             im=save(main,'target/multiple.png')
-            assert pixel(im,240,240)!=(255,255,255)
-            go(809,478)
+            assert pixel(im,500,132)==(255,255,255),'second device card'
+            go(width-413,69)
             scrolled=save(main,'target/scrolled.png')
-            assert pixel(scrolled,300,150)==(255,255,255) and pixel(im,300,150)!=(255,255,255)
+            assert pixel(scrolled,200,132)==(255,255,255) and pixel(im,200,132)==active
             u.SendMessageW(main,0x20a,120<<16,0);time.sleep(.12)
             restored=save(main,'target/scroll-return.png')
-            assert pixel(restored,300,150)==pixel(im,300,150)
+            assert pixel(restored,200,132)==pixel(im,200,132)
             print('PASS: page down and mouse wheel restore the active row')
-            go(369,87)
+            go(36,647)
+            expanded=save(main,'target/multiple-expanded.png')
+            assert pixel(expanded,width-62,69)==color
+            go(width-347,69)
+            assert pixel(save(main,'target/multiple-expanded-next.png'),330,132)==(255,255,255)
+            go(100,647)
+            go(width-224,69)
             im=save(main,'target/filtered.png')
-            assert pixel(im,240,240)==(255,255,255)
+            assert pixel(im,500,132)==active,'active device fills the row'
             test_preview();assert u.IsWindowVisible(popup)
             assert len(preview_path())==1
             u.SendMessageW(main,0x111,16,0);key(32);assert bounds()==opened
             key(32);assert bounds()==folded
-            for key in [9]*16+[32]:u.SendMessageW(main,0x100,key,0)
+            for key in [9]*12+[32]:u.SendMessageW(main,0x100,key,0)
             assert not u.IsWindowVisible(popup)
             im=save(main,'target/reduced-motion.png')
-            assert pixel(im,802,89)==(255,255,255)
+            assert pixel(im,width-62,69)==(255,255,255)
             print('PASS: reduced motion, no popup movement; Tab + Space toggles switch')
             u.SendMessageW(main,0x100,13,0)
             test_preview();assert u.IsWindowVisible(popup)
