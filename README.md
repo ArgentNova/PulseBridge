@@ -18,7 +18,7 @@ It runs in the Windows tray and connects directly to your iPhone through [Apple 
 
 ![PulseBridge connected to an iPhone with a sample WeChat notification](user-guide/images/pulsebridge.png)
 
-*Windows screenshots with simulated messages. The desktop UI is currently in Simplified Chinese. The labels below match the app.*
+*Windows screenshots from the current source build with simulated data. The desktop UI is in Simplified Chinese. The latest release may look different.*
 
 ## Get started
 
@@ -47,15 +47,21 @@ If you downloaded the source ZIP, open the extracted project folder and start wi
 ### 2. Pair once
 
 1. Turn on Bluetooth on both devices. Unlock your iPhone and open **Settings → Bluetooth**.
-2. Click **＋ 配对新 iPhone** (Pair new iPhone). Select your phone in Windows and confirm that the codes match. Already paired? Select the phone under **我的设备** (My devices) if prompted.
+2. Click the round **＋** on the left (配对新 iPhone, Pair new iPhone). Select your phone in Windows and confirm that the codes match. Already paired? Select the phone under **我的设备** (My devices) if prompted.
 3. On the iPhone, tap **ⓘ** beside the PC and enable **Share System Notifications** if available. Allow the notification-sharing prompt.
 4. Wait for **通知已就绪** (Notifications ready), then send a new message to the phone. **已连接** (Connected) means the Bluetooth link is up; subscription can take a little longer.
 
 Press `F1` for the [pairing guide](user-guide/images/pairing.png). Closing the main window leaves PulseBridge in the tray. On startup it looks for the last successfully subscribed iPhone and retries after disconnection.
 
+### 3. Use the dashboard
+
+Open **我的设备** (My devices). The tinted card identifies the connected iPhone. Use **»** at the bottom left to show navigation labels. The **通知弹窗** switch at the top silences desktop popups. In narrow windows, use **通知设置** (Notification settings) instead.
+
+When the iPhone offers media controls, the media card lets you skip tracks, play or pause and adjust the phone’s volume. Audio stays on the iPhone’s selected output. Notifications still work when media controls are unavailable.
+
 ## Per-app controls
 
-Open **通知设置 → 应用通知 → 管理** (Notification settings → App notifications → Manage). The list starts with 15 common apps and learns new sources as notifications arrive.
+In the **应用通知** (App notifications) card, select **管理** (Manage). You can also go to **通知设置 → 应用通知 → 管理**. The list starts with 15 common apps and learns new sources as notifications arrive.
 
 ![The same example as a full preview, title only and app only](user-guide/images/privacy.png)
 

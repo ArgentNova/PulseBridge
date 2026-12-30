@@ -417,7 +417,7 @@ pub fn supervise(hwnd: usize, control: Arc<Control>, tx: SyncSender<(usize, Mess
                     }
                     if list.is_empty() {
                         attachment = None;
-                        hint = "点击右上角「配对新 iPhone」开始配对";
+                        hint = "点击左侧「+」配对新 iPhone";
                         quick = true;
                         return Err(hint.into());
                     }

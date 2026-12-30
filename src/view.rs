@@ -154,6 +154,51 @@ impl Canvas {
         }
         gd::GdipDeletePen(pen);
     }
+    unsafe fn gradient(&self, [x, y, w, h]: [f32; 4], r: f32, from: u32, to: u32) {
+        let mut path = null_mut();
+        let mut brush = null_mut();
+        let d = 2. * r;
+        // Start just outside the shape, or tiling repeats a line on its edge.
+        gd::GdipCreateLineBrush(
+            &gd::PointF {
+                X: x - 1.,
+                Y: y - 1.,
+            },
+            &gd::PointF {
+                X: x + w + 1.,
+                Y: y + h + 1.,
+            },
+            from | 0xff000000,
+            to | 0xff000000,
+            gd::WrapModeTileFlipXY,
+            &mut brush,
+        );
+        gd::GdipCreatePath(gd::FillModeAlternate, &mut path);
+        for (u, v, a) in [
+            (x, y, 180.),
+            (x + w - d, y, 270.),
+            (x + w - d, y + h - d, 0.),
+            (x, y + h - d, 90.),
+        ] {
+            gd::GdipAddPathArc(path, u, v, d, d, a, 90.);
+        }
+        gd::GdipClosePathFigure(path);
+        gd::GdipFillPath(self.0, brush.cast(), path);
+        gd::GdipDeleteBrush(brush.cast());
+        gd::GdipDeletePath(path);
+    }
+    // GDI+ has no blur. Stacked translucent panels give a soft edge.
+    unsafe fn shadow(&self, [x, y, w, h]: [f32; 4], r: f32) {
+        for i in 1..=6 {
+            let d = 1.6 * i as f32;
+            self.panel(
+                [x - d, y - d + 4., w + 2. * d, h + 2. * d],
+                r + d,
+                0x5a6a94,
+                0.012,
+            );
+        }
+    }
     unsafe fn cross(&self, x: f32, y: f32, c: u32) {
         for i in [-5., 5.] {
             self.line(&[(x - 5., y - i), (x + 5., y + i)], 1.55, c);
@@ -203,6 +248,8 @@ impl Tween {
 }
 
 pub struct Visuals {
+    // The hit map uses the same transform as the last painted dashboard.
+    pub(super) dashboard_scale: f32,
     pub theme: usize,
     logo: logo::Logo,
     pub page: usize,
@@ -233,6 +280,7 @@ impl Visuals {
                 .unwrap_or(0)
         };
         let mut ui = Self {
+            dashboard_scale: 1.,
             theme,
             logo: logo::Logo::load(theme)?,
             page: 11,
@@ -241,7 +289,7 @@ impl Visuals {
             buttons: vec![],
             targets: vec![],
             max_offset: 0,
-            rail: Tween::still(1.),
+            rail: Tween::still(0.),
             filter: Tween::still(0.),
             motion: false,
             switch: Tween::still(if paused { 0. } else { 1. }),
@@ -265,6 +313,10 @@ impl Visuals {
             0,
         );
         self.motion = enabled != 0 && !std::env::args().any(|a| a == "--reduce-motion");
+    }
+    #[cfg(test)]
+    pub(crate) fn disable_test_motion(&mut self) {
+        self.motion = false;
     }
     pub fn show_devices(&mut self) {
         self.page = 11;
@@ -419,7 +471,13 @@ impl App {
         );
         DeleteObject(brush);
         if hwnd == self.main {
+            // Fit the smallest usable layout into high-DPI work areas, including
+            // the space reserved for the taskbar. Popups keep their system DPI.
+            let system_scale = self.scale;
+            self.scale = system_scale.min(w as f32 / 512.).min(h as f32 / 350.);
+            self.ui.dashboard_scale = self.scale;
             self.dashboard(dc, p);
+            self.scale = system_scale;
         } else if hwnd == self.tutorial {
             self.guide(dc, p);
         } else if let Some(msg) = &self.content {
@@ -475,7 +533,7 @@ impl App {
         );
         drop(g);
         self.label(dc, [67, 16, 230, 46], "使用教程", (21, p.ink, true), 0);
-        let path = format!("点主窗口右上角的「{PAIR_LABEL}」。");
+        let path = format!("点主窗口左侧的「+」{PAIR_LABEL}。");
         for (i, (title, first, second)) in [
             (
                 "打开蓝牙",

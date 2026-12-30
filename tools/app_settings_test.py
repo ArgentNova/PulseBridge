@@ -16,7 +16,7 @@ def owned(class_name,name=None):
         time.sleep(.02)
     raise AssertionError((class_name,name))
 def choose(x,index,count):
-    click(main,x,141)
+    click(main,x,156)
     menu=owned('#32768');time.sleep(.13)
     handle=w.HMENU(u.SendMessageW(menu,0x1e1,0,0));assert u.GetMenuItemCount(handle)==count
     u.SendMessageW(menu,0x1e5,index,0)
@@ -32,13 +32,14 @@ def example(name):
     return result
 try:
     main=owned('PulseBridge.Window.1','PulseBridge');popup=window('PulseBridge Preview')
-    time.sleep(.23);click(main,82,117);time.sleep(.1);click(main,777,372);time.sleep(.13)
+    width=require_default_dashboard(main)
+    time.sleep(.23);click(main,36,202);time.sleep(.1);click(main,width-106,434);time.sleep(.13)
     full=example('rules-normal')
-    choose(665,1,3);save(main,'target/apps-mode.png');title=example('rules-title');assert title.height<full.height
-    choose(665,2,3);hidden=example('rules-hidden');assert title.tobytes()!=hidden.tobytes()
-    choose(665,0,3);assert example('rules-restored').tobytes()==full.tobytes()
+    choose(width-187,1,3);save(main,'target/apps-mode.png');title=example('rules-title');assert title.height<full.height
+    choose(width-187,2,3);hidden=example('rules-hidden');assert title.tobytes()!=hidden.tobytes()
+    choose(width-187,0,3);assert example('rules-restored').tobytes()==full.tobytes()
     print('PASS: three content modes and restore')
-    click(main,577,141);dlg=owned('#32770','选择通知图标');time.sleep(.4)
+    click(main,width-280,156);dlg=owned('#32770','选择通知图标');time.sleep(.4)
     u.GetDlgItem.restype=w.HWND
     edits=[]
     @c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
@@ -56,7 +57,7 @@ try:
     assert diff and diff[2]<=48 and diff[3]<=48
     assert custom.getpixel((32,27))[0]>220
     save(main,'target/apps-custom.png')
-    choose(577,1,2);assert example('rules-reset').tobytes()==full.tobytes()
+    choose(width-280,1,2);assert example('rules-reset').tobytes()==full.tobytes()
     print('PASS: PNG import from native picker, popup icon and reset')
 finally:
     if main and u.IsWindowEnabled(main):u.PostMessageW(main,0x111,7,0)

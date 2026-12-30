@@ -319,10 +319,126 @@ fn offscreen_pages_and_stale_batch() {
         app.monitor.store.settings.off = false;
         app.main = h;
         check_media_dashboard(&mut app, dc, &tx);
+        check_short_dashboard(&mut app, dc);
         SelectObject(dc, old);
         DeleteObject(bmp);
         DeleteDC(dc);
         DestroyWindow(h);
+    }
+}
+
+unsafe fn check_short_dashboard(app: &mut App, dc: HDC) {
+    use crate::updates::{ABOUT, AUTO, CHECK, LATER, OPEN, SKIP};
+    app.scale = 1.;
+    app.ui.disable_test_motion();
+    app.updates.set_test_release();
+    app.ui.page = ABOUT;
+    for height in [240, 260, 270, 350, 432] {
+        assert_ne!(MoveWindow(app.main, 0, 0, 680, height, 0), 0);
+        app.paint(app.main, dc);
+        app.ui.assert_dashboard_bounds(680, height);
+        let scale = (height as f32 / 350.).min(1.);
+        let px = |n: i32| (n as f32 * scale).round() as i32;
+        let (nav_y, action_y) = if height <= 350 {
+            (215, 296)
+        } else {
+            (253, 371)
+        };
+        assert_eq!(app.hit(app.main, px(36), px(nav_y)), ABOUT);
+        for (x, id) in [
+            (px(162), SKIP),
+            (680 - px(224), LATER),
+            (680 - px(109), OPEN),
+        ] {
+            assert_eq!(app.hit(app.main, x, px(action_y)), id);
+        }
+        app.ui.focus = CHECK;
+        for id in [AUTO, SKIP, LATER, OPEN] {
+            app.ui.next_focus(false);
+            assert_eq!(app.ui.focus, id);
+        }
+    }
+    app.activate(10);
+    assert_ne!(MoveWindow(app.main, 0, 0, 512, 390, 0), 0);
+    app.paint(app.main, dc);
+    for (x, id) in [(278, SKIP), (356, LATER), (434, OPEN)] {
+        assert_eq!(app.hit(app.main, x, 321), id);
+    }
+    app.activate(app.hit(app.main, 356, 321));
+    assert!(app.updates.status.contains("暂缓"));
+    app.updates.set_test_release();
+    app.activate(app.hit(app.main, 278, 321));
+    assert!(app.updates.status.contains("跳过"));
+    app.updates.set_test_release();
+    app.ui.page = APP_PAGE;
+    app.apps.0 = ["com.tencent.xin", "com.apple.MobileSMS"]
+        .into_iter()
+        .map(|id| apps::Rule {
+            id: id.into(),
+            ..Default::default()
+        })
+        .collect();
+    app.paint(app.main, dc);
+    for (y, key) in [(202, 31), (312, 34)] {
+        for (x, id) in [(276, key + 2), (356, key + 1), (436, key)] {
+            assert_eq!(app.hit(app.main, x, y), id);
+        }
+    }
+    app.activate(app.hit(app.main, 436, 202));
+    let mut edit: MSG = zeroed();
+    assert_ne!(
+        PeekMessageW(&mut edit, app.main, EDIT_APP, EDIT_APP, PM_REMOVE),
+        0
+    );
+    assert_eq!((edit.wParam, edit.lParam), (1, 0));
+    app.ui.focus = 35;
+    app.ui.next_focus(false);
+    assert_eq!(app.ui.focus, 34);
+    app.activate(app.ui.focus);
+    assert_ne!(
+        PeekMessageW(&mut edit, app.main, EDIT_APP, EDIT_APP, PM_REMOVE),
+        0
+    );
+    assert_eq!((edit.wParam, edit.lParam), (0, 0));
+    for (w, h) in [(480, 240), (480, 260), (480, 270), (512, 540)] {
+        assert_ne!(MoveWindow(app.main, 0, 0, w, h, 0), 0);
+        for page in [11, 12, 13, 15, ABOUT, APP_PAGE] {
+            app.ui.page = page;
+            app.paint(app.main, dc);
+            app.ui.assert_dashboard_bounds(w, h);
+            assert_eq!(app.scale, 1.);
+        }
+    }
+    app.activate(10);
+    app.ui.page = 12;
+    app.paused = false;
+    for height in [350, 390] {
+        assert_ne!(MoveWindow(app.main, 0, 0, 680, height, 0), 0);
+        app.paint(app.main, dc);
+        let manage_y = if height == 350 { 315 } else { 351 };
+        assert_eq!(app.hit(app.main, 580, manage_y), APP_PAGE);
+        app.ui.focus = 2;
+        for id in [19, 29, APP_PAGE] {
+            app.ui.next_focus(false);
+            assert_eq!(app.ui.focus, id);
+        }
+    }
+    app.ui.page = 11;
+    for (width, height) in [(680, 350), (W, H), (1080, 560)] {
+        assert_ne!(MoveWindow(app.main, 0, 0, width, height, 0), 0);
+        app.paint(app.main, dc);
+        let manage_y = if height == 350 { 329 } else { 427 };
+        let right = width - 28;
+        assert_eq!(app.hit(app.main, right - 50, manage_y), APP_PAGE);
+        app.ui.assert_dashboard_bounds(width, height);
+        if width >= W {
+            assert_eq!(app.hit(app.main, width - 60, 69), 2);
+            app.ui.focus = 18;
+            app.ui.next_focus(false);
+            assert_eq!(app.ui.focus, 2);
+        } else {
+            assert_eq!(app.hit(app.main, right - 32, 69), 18);
+        }
     }
 }
 
@@ -353,22 +469,29 @@ unsafe fn check_media_dashboard(app: &mut App, dc: HDC, tx: &mpsc::SyncSender<(u
     app.messages();
     assert!(!app.control.media_pending());
     assert_eq!(app.ui.down, 0);
-    for scale in [1., 1.25, 1.5] {
+    for (width, height, scale) in [
+        (W, H, 1.),
+        (1020, 650, 1.),
+        (1020, 650, 1.25),
+        (1020, 650, 1.5),
+    ] {
+        assert_ne!(MoveWindow(app.main, 0, 0, width, height, 0), 0);
         app.scale = scale;
         app.paint(app.main, dc);
-        let x = 1020 - app.px(314);
-        let y = 650 - app.px(56);
+        app.ui.assert_dashboard_bounds(width, height);
+        let x = width - app.px(334);
+        let y = app.px(if scale == 1. { 326 } else { 290 });
         let prev = app.hit(app.main, x, y);
-        assert_eq!(prev, DEVICE);
+        assert_eq!(prev, DEVICE, "media button at scale {scale}");
         app.ui.focus = prev;
         for (offset, command) in [
-            (314, Command::Previous),
-            (267, Command::Pause),
-            (220, Command::Next),
-            (158, Command::VolumeDown),
-            (56, Command::VolumeUp),
+            (334, Command::Previous),
+            (282, Command::Pause),
+            (230, Command::Next),
+            (168, Command::VolumeDown),
+            (64, Command::VolumeUp),
         ] {
-            let id = app.hit(app.main, 1020 - app.px(offset), y);
+            let id = app.hit(app.main, width - app.px(offset), y);
             assert_eq!(app.ui.focus, id);
             app.activate(id);
             assert_eq!(requests.next_allowed(&player), Some(command));
@@ -386,6 +509,38 @@ unsafe fn check_media_dashboard(app: &mut App, dc: HDC, tx: &mpsc::SyncSender<(u
         assert_eq!(requests.next_allowed(&player), None);
         app.locked = false;
     }
+    app.scale = 1.;
+    app.ui.disable_test_motion();
+    for h in [240, 260, 270] {
+        assert_ne!(MoveWindow(app.main, 0, 0, 480, h, 0), 0);
+        app.paint(app.main, dc);
+        app.ui.assert_dashboard_bounds(480, h);
+        let px = |n: i32| (n as f32 * h as f32 / 350.).round() as i32;
+        assert_eq!(app.hit(app.main, 480 - px(282), px(264)), DEVICE + 1);
+        assert_eq!(app.hit(app.main, 480 - px(78), px(329)), APP_PAGE);
+        app.ui.focus = DEVICE + 4;
+        app.ui.next_focus(false);
+        assert_eq!(app.ui.focus, APP_PAGE);
+    }
+    app.activate(10);
+    assert_ne!(MoveWindow(app.main, 0, 0, 512, 390, 0), 0);
+    app.paint(app.main, dc);
+    for (i, command) in [
+        Command::Previous,
+        Command::Pause,
+        Command::Next,
+        Command::VolumeDown,
+        Command::VolumeUp,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = app.hit(app.main, 260 + i as i32 * 48, 264);
+        assert_eq!(id, DEVICE + i);
+        app.activate(id);
+        assert_eq!(requests.next_allowed(&player), Some(command));
+    }
+    app.activate(10);
     for playback in [Playback::Paused, Playback::Playing] {
         app.ui.down = DEVICE + 1;
         let mut updated = player.clone();
